@@ -3,6 +3,7 @@ public enum MZParser {
     public static func thread(_ html: some Collection<UInt8>) throws(ParseError) -> ThreadPage { try run(html) { p throws(ParseError) in try p.thread() } }
     public static func profile(_ html: some Collection<UInt8>) throws(ParseError) -> ProfilePage { try run(html) { p throws(ParseError) in try p.profile() } }
     public static func communities(_ html: some Collection<UInt8>) throws(ParseError) -> CommunitiesPage { try run(html) { p throws(ParseError) in try p.communities() } }
+    public static func viewer(_ html: some Collection<UInt8>) throws(ParseError) -> Viewer { try run(html) { p throws(ParseError) in try p.viewer() } }
 
     public static func markdown(fromBody html: some Collection<UInt8>) -> String {
         let result = try? run(html) { p throws(ParseError) in

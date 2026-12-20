@@ -90,8 +90,8 @@ final class ThreadViewController: CanvasViewController {
         refitting?.cancel()
         refitting = nil
         let (stream, continuation) = AsyncStream.makeStream(of: ThreadBatch.self)
-        let id = story.id, width = view.bounds.width, scale = traitCollection.displayScale, zoom = Zoom(traitCollection), now = Int(Date().timeIntervalSince1970)
-        producer = Task.detached { await Self.produce(id: id, width: width, scale: scale, zoom: zoom, now: now, into: continuation) }
+        let id = story.id, width = view.bounds.width, scale = traitCollection.displayScale, zoom = Zoom(traitCollection), now = Int(Date().timeIntervalSince1970), epoch = Session.shared.epoch
+        producer = Task.detached { await Self.produce(id: id, width: width, scale: scale, zoom: zoom, now: now, epoch: epoch, into: continuation) }
         consumer = Task { [weak self] in
             for await batch in stream {
                 guard let self, let screen else { return }
@@ -102,7 +102,7 @@ final class ThreadViewController: CanvasViewController {
         }
     }
 
-    private nonisolated static func produce(id: Int, width: CGFloat, scale: CGFloat, zoom: Zoom, now: Int, into continuation: AsyncStream<ThreadBatch>.Continuation) async {
+    private nonisolated static func produce(id: Int, width: CGFloat, scale: CGFloat, zoom: Zoom, now: Int, epoch: Int, into continuation: AsyncStream<ThreadBatch>.Continuation) async {
         var layout = ThreadLayout(width: width, scale: scale, zoom: zoom, now: now)
         do {
             try await MZClient().thread(id, isolation: nil) { update in
@@ -111,6 +111,8 @@ final class ThreadViewController: CanvasViewController {
                     continuation.yield(.body(layout.body(header.markdown), count: header.commentCount))
                 case .comments(let comments):
                     continuation.yield(.comments(layout.comments(comments)))
+                case .viewer(let viewer):
+                    Task { @MainActor in Session.shared.receive(viewer, from: epoch) }
                 }
             }
             continuation.yield(.done)

@@ -198,6 +198,23 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
         if state.depth == 1 { pen.hit("back", back, label: "Back", highlights: false) }
         pen.alpha = 1
         pen.hit("title", CGRect(x: 56, y: top, width: 220, height: viewportPt.height - top), role: .heading, label: "Macchina Zero", isInteractive: false)
+        if let mining = Session.shared.mining { draw(mining, pen, right: viewportPt.width - 10, middle: top + 33 - 13 * collapse) }
+    }
+
+    private func draw(_ mining: Session.Mining, _ pen: Pen, right: CGFloat, middle: CGFloat) {
+        var pen = pen
+        pen.layer = .cardOverlays
+        let (text, label, color) = switch mining {
+        case .solving: ("Mining…", "Mining streetcred", Color(0xffffff))
+        case .earned(let count): ("+\(count)", "Earned \(count) streetcred", Theme.sun)
+        }
+        let width = 42 + pen.ctx.atlas.measureWidth(text: text, role: .monoBold, sizePt: 12)
+        let box = CGRect(x: right - width, y: middle - 16, width: width, height: 32)
+        pen.fill(box.insetBy(dx: -2, dy: -2), Theme.sun)
+        pen.fill(box, Theme.night)
+        pen.image("coin", 20, at: CGPoint(x: box.minX + 18, y: middle))
+        pen.text(text, x: box.minX + 34, middle: middle, .monoBold, 12, color)
+        pen.hit("mining", box, role: .staticText, label: label, isInteractive: false)
     }
 
     func handleTap(id: String, pointPt: CGPoint) {

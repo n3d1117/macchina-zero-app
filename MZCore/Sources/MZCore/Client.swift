@@ -7,13 +7,15 @@ public enum ClientError: Error, Hashable, Sendable {
 
 public struct MZClient: Sendable {
     public static let site = URL(string: "https://macchinazero.com")!
+    public static let sessionCookie = "__Host-mz-session"
     private let session: URLSession
     private let base: URL
 
-    public init(base: URL = MZClient.site, configuration: URLSessionConfiguration = .ephemeral) {
+    public init(base: URL = MZClient.site, configuration: URLSessionConfiguration = .ephemeral, cookies: HTTPCookieStorage? = .shared) {
         let configuration = configuration.copy() as! URLSessionConfiguration
-        configuration.httpShouldSetCookies = false
-        configuration.httpCookieAcceptPolicy = .never
+        configuration.httpCookieStorage = cookies
+        configuration.httpShouldSetCookies = cookies != nil
+        configuration.httpCookieAcceptPolicy = cookies == nil ? .never : .onlyFromMainDocumentDomain
         self.base = base
         session = URLSession(configuration: configuration)
     }
@@ -30,6 +32,7 @@ public struct MZClient: Sendable {
     public enum ThreadUpdate: Sendable {
         case header(ThreadHeader)
         case comments([Comment])
+        case viewer(Viewer)
     }
 
     /// Runs in the caller's task: cancelling it, or throwing from `update`, stops the download.
@@ -45,6 +48,7 @@ public struct MZClient: Sendable {
         }
         try Task.checkCancellation()
         try parser.finish()
+        if let viewer = try? parser.viewer() { try update(.viewer(viewer)) }
     }
 
     private func request(_ path: String) throws -> URLRequest {
@@ -58,6 +62,36 @@ public struct MZClient: Sendable {
         let (data, response) = try await session.data(for: try request(path))
         if let status = (response as? HTTPURLResponse)?.statusCode, status != 200 { throw ClientError.status(status) }
         return data
+    }
+
+    private func post(_ path: String, _ form: KeyValuePairs<String, String>, session token: String? = nil) async throws -> (Data, HTTPURLResponse) {
+        var request = try request(path), body = URLComponents()
+        body.queryItems = form.map { URLQueryItem(name: $0.key, value: $0.value) }
+        request.httpMethod = "POST"
+        request.httpBody = Data((body.percentEncodedQuery ?? "").replacing("+", with: "%2B").utf8)
+        request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
+        request.setValue(base.absoluteString, forHTTPHeaderField: "Origin")
+        if let token { request.setValue("\(Self.sessionCookie)=\(token)", forHTTPHeaderField: "Cookie") }
+        let (data, response) = try await session.data(for: request)
+        guard let response = response as? HTTPURLResponse, 200..<300 ~= response.statusCode else {
+            throw ClientError.status((response as? HTTPURLResponse)?.statusCode ?? 0)
+        }
+        return (data, response)
+    }
+
+    /// Takes the cookie itself, so the app can forget it before the server answers.
+    public func logOut(csrf: String, session token: String) async throws { _ = try await post("/logout", ["csrf": csrf], session: token) }
+
+    /// Reports active reading. The server answers with a puzzle once ten minutes have added up.
+    public func reading(csrf: String) async throws -> Challenge? {
+        let (data, response) = try await post("/reading", ["csrf": csrf])
+        return response.statusCode == 200 ? try JSONDecoder().decode(Challenge.self, from: data) : nil
+    }
+
+    public func claim(_ challenge: Challenge, proof: String, csrf: String) async throws -> (balance: Int, earned: Int) {
+        let (data, response) = try await post("/visit", ["csrf": csrf, "ticket": challenge.ticket, "proof": proof])
+        guard let balance = Int(String(decoding: data, as: UTF8.self)) else { throw ParseError.missing("balance", offset: 0) }
+        return (balance, response.value(forHTTPHeaderField: "X-Streetcred-Earned").flatMap { Int($0) } ?? 0)
     }
 
     private func chunks(_ request: URLRequest) -> AsyncThrowingStream<Data, any Error> {

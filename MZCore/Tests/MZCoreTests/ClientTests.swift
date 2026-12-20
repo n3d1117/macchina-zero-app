@@ -15,6 +15,18 @@ private final class EndlessPage: URLProtocol, @unchecked Sendable {
     override func stopLoading() { Self.stopped.withLock { $0 = true } }
 }
 
+private final class LogoutPage: URLProtocol, @unchecked Sendable {
+    static let headers = Mutex<[String: String]>([:])
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        Self.headers.withLock { $0 = request.allHTTPHeaderFields ?? [:] }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct ClientTests {
     private let client: MZClient = {
@@ -41,6 +53,15 @@ struct ClientTests {
         task.cancel()
         await #expect(throws: CancellationError.self) { try await task.value }
         try await waitForStop()
+    }
+
+    @Test func logoutSendsTheCapturedSession() async throws {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [LogoutPage.self]
+        try await MZClient(configuration: configuration, cookies: nil).logOut(csrf: "c", session: "s")
+        let headers = LogoutPage.headers.withLock { $0 }
+        #expect(headers["Cookie"] == "__Host-mz-session=s")
+        #expect(headers["Origin"] == "https://macchinazero.com")
     }
 
     @Test func callersConfigurationIsUntouched() {

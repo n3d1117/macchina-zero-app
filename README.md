@@ -20,6 +20,8 @@ Compared to the website, the app adds:
 - Dynamic Type and VoiceOver support
 - Automatic light/dark theme
 
+You can also log in with your Macchina Zero account and mint streetcred while you read, with the same rules as the website.
+
 ## How it works
 
 The app downloads the site's regular HTML pages and parses them with a small, efficient zero-dependencies Swift parser, which also turns posts and comments into Markdown. It's very fast: on an iPhone 15 Pro, parsing the home page takes about 0.05 ms, and a 300 KB thread with 69 comments about 0.16 ms, Markdown conversion included.

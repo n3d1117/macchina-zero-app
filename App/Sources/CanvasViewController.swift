@@ -77,7 +77,7 @@ final class CanvasScrollView: UIScrollView {
     }
 }
 
-class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate, UIContextMenuInteractionDelegate {
+class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate, UIContextMenuInteractionDelegate, SFSafariViewControllerDelegate {
     let canvas = try! ZeroKitIOSCanvasView { name, size, _, scale in
         MainActor.assumeIsolated { Sprites.rasterize(name, size, scale) }
     }
@@ -129,6 +129,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        Session.shared.touch()
         canvas.requestRender()
         (navigationController as? Navigation)?.masthead.update()
     }
@@ -291,11 +292,15 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     func browse(_ url: URL) {
         guard presentedViewController == nil else { return }
         if ["http", "https"].contains(url.scheme?.lowercased()) {
-            present(SFSafariViewController(url: url), animated: true)
+            let safari = SFSafariViewController(url: url)
+            safari.delegate = self
+            present(safari, animated: true)
         } else {
             UIApplication.shared.open(url)
         }
     }
+
+    func safariViewControllerDidFinish(_ controller: SFSafariViewController) { Session.shared.opened() }
 
     private func share(_ url: URL, from id: String) {
         let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
@@ -426,6 +431,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     }
 
     private func reveal(_ rect: CGRect) {
+        Session.shared.touch()
         let room = view.bounds.inset(by: view.safeAreaInsets), offset = scrollView.contentOffset.y
         if rect.minY < room.minY || (rect.maxY > room.maxY && rect.minY > room.midY) {
             if move(to: offset + rect.minY - room.minY - 20) { UIAccessibility.post(notification: .layoutChanged, argument: nil) }

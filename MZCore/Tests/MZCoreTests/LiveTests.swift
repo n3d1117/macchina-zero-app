@@ -50,6 +50,7 @@ struct LiveTests {
         var header: ThreadHeader?, comments = 0
         try await client.thread(story.id) { update in
             switch update {
+            case .viewer(let viewer): #expect(viewer == .guest)
             case .header(let h): header = h
             case .comments(let c): comments += c.count
             }

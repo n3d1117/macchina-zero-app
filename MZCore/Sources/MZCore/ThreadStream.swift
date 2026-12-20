@@ -10,8 +10,8 @@ public struct ThreadStream: ~Copyable {
     public init() {}
 
     public mutating func feed(_ chunk: some Sequence<UInt8>) throws(ParseError) -> [Comment] {
-        guard !finished else { return [] }
         buffer.append(contentsOf: chunk)
+        guard !finished else { return [] }
         guard !buffer.isEmpty else { return [] }
         let bytes = buffer
         let result = bytes.withUnsafeBufferPointer { b -> Result<[Comment], ParseError> in
@@ -19,6 +19,8 @@ public struct ThreadStream: ~Copyable {
         }
         return try result.get()
     }
+
+    public func viewer() throws(ParseError) -> Viewer { try MZParser.viewer(buffer) }
 
     public func finish() throws(ParseError) {
         if !finished { throw .missing("end of comments", offset: buffer.count) }

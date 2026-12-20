@@ -122,6 +122,32 @@ private let profile = #"<div class="bar profile">"# + avatar + #"<h1><span>remo<
 private let communities = #"<form class="community-search"></form><ol class="directory"><li><a href="/s/ai">ai</a><small>3 posts</small></li></ol>"#
     + #"<div class="proposal"><a href="/s/go">go</a><a href="/u/remo">remo</a><small>2/5</small><span title="10 Dec 2026"></span></div>"#
 
+private func tools(_ login: String) -> [UInt8] { Array((#"<div class="tools">"# + login + "</div>").utf8) }
+
+struct MemberTests {
+    @Test func viewer() throws {
+        #expect(try MZParser.viewer(tools(#"<a class="login" href="/login">Log in</a>"#)) == .guest)
+        let html = tools(#"<a id="inbox" href="/replies" data-csrf="t0-k_n"></a><a class="login" href="/account">"# + avatar
+            + #" <span>remo</span> <b class="balance"><span data-balance>42</span></b></a></div><form hidden id="visit" data-limit="100" data-held="8">"#)
+        guard case .member(let account) = try MZParser.viewer(html) else { Issue.record("not a member"); return }
+        #expect((account.name, account.balance, account.held, account.csrf) == ("remo", 42, 8, "t0-k_n"))
+        #expect(account.avatar != nil)
+    }
+
+    @Test func reactionPickerIsNotCounted() throws {
+        let picker = ##"<form><button><svg><use href="/static/reactions.svg?v=3#fun"></use></svg><span>Fun</span></button></form>"##
+        let html = thread.replacing(love, with: love + picker)
+        #expect(try MZParser.thread(Array(html.utf8)).comments[0].reactions == [.init(kind: .love, count: 12)])
+    }
+
+    @Test func storyKeepsItsLinkWhenHeadlinesOpenTheDiscussion() throws {
+        let html = "<main id=\"main\">" + story(1).replacing(#"href="https://a.it">t</a>"#, with: #"href="/item/1/t">t</a><a class="domain" href="https://a.it">a.it</a>"#)
+        let story = try #require(try MZParser.feed(Array(html.utf8)).stories.first)
+        #expect(story.url == "https://a.it")
+        #expect(story.domain == "a.it")
+    }
+}
+
 struct PageTests {
     @Test func moderatorBadgeBelongsToEachPost() throws {
         let page = try MZParser.profile(Array(profile.utf8))

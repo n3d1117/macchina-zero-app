@@ -118,6 +118,20 @@ public struct CommunitiesPage: Sendable, Hashable {
     public var next: String?
 }
 
+public struct Account: Sendable, Hashable {
+    public var name: String
+    public var avatar: Avatar?
+    public var balance: Int
+    /// Set aside for community proposals. Counts toward the mining limit.
+    public var held: Int
+    public var csrf: String
+}
+
+public enum Viewer: Sendable, Hashable {
+    case guest
+    case member(Account)
+}
+
 public enum ParseError: Error, Hashable, Sendable {
     case missing(String, offset: Int)
 }

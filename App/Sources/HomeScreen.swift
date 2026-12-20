@@ -10,6 +10,7 @@ enum Sprites {
     static func rasterize(_ name: String, _ size: CGFloat, _ scale: CGFloat) -> CGImage? {
         if let ready, ready.name == name { return ready.image }
         if let avatar = avatars[name] { return PixelArt.avatar(avatar, size: size, scale: scale) }
+        if name == "coin" { return PixelArt.coin(size: size, scale: scale) }
         if name == "deleted" { return PixelArt.deleted(size: size, scale: scale) }
         if let kind = ReactionKind(rawValue: name) { return PixelArt.reaction(kind, size: size, scale: scale) }
         return PixelArt.icon(name, size: size, scale: scale)
@@ -133,6 +134,8 @@ final class HomeScreen: CanvasPage {
     }
 
     var open: (Story) -> Void = { _ in }
+    var logIn: () -> Void = {}
+    var showAccount: () -> Void = {}
 
     // MARK: Selection
 
@@ -174,6 +177,8 @@ final class HomeScreen: CanvasPage {
     }
 
     func handleTap(id: String, pointPt: CGPoint) {
+        if id == "login" { return logIn() }
+        if id == "account" { return showAccount() }
         guard id.hasPrefix("story."), let i = Int(id.dropFirst(6)), i < rows.count else { return retry() }
         selected = rows[i].row.id
         reselect()
@@ -274,6 +279,7 @@ struct Pen {
     var pressed: String?
     var alpha: Float = 1
     var clip: CGRect?
+    var layer = RenderLayer.baseChrome
     let margin: CGFloat
 
     init(ctx: RenderContext, theme: Theme, pressed: String?) {
@@ -294,13 +300,13 @@ struct Pen {
         ctx.addRect(rect, radiusPt: radius, fill: tint ?? theme.active, opacity: 0.16 * alpha * strength, clipPt: clip)
     }
 
-    func fill(_ rect: CGRect, _ color: Color, layer: RenderLayer = .baseChrome) {
-        ctx.addRect(rect, fill: color, opacity: alpha, clipPt: clip, layer: layer)
+    func fill(_ rect: CGRect, _ color: Color, layer: RenderLayer? = nil) {
+        ctx.addRect(rect, fill: color, opacity: alpha, clipPt: clip, layer: layer ?? self.layer)
     }
 
     func text(_ string: String, x: CGFloat, baseline: CGFloat, _ role: FontRole, _ size: CGFloat, _ color: Color) {
         let ascent = CTFontGetAscent(ctx.atlas.font(role: role, sizePt: size))
-        ctx.drawText(string, xPt: Float(x), yPt: Float(baseline - ascent), role: role, sizePt: size, color: color, opacity: alpha, clipPt: clip)
+        ctx.drawText(string, xPt: Float(x), yPt: Float(baseline - ascent), role: role, sizePt: size, color: color, opacity: alpha, clipPt: clip, layer: layer)
     }
 
     func text(_ string: String, x: CGFloat, middle: CGFloat, _ role: FontRole, _ size: CGFloat, _ color: Color) {
@@ -320,15 +326,33 @@ struct Pen {
     }
 
     func icon(_ icon: Icon, _ size: CGFloat, at center: CGPoint, _ color: Color, opacity: Float = 1) {
-        ctx.drawSymbol(icon.rawValue, centerXPt: Float(center.x), centerYPt: Float(center.y), pointSize: size, color: color, opacity: opacity * alpha, clipPt: clip)
+        ctx.drawSymbol(icon.rawValue, centerXPt: Float(center.x), centerYPt: Float(center.y), pointSize: size, color: color, opacity: opacity * alpha, clipPt: clip, layer: layer)
     }
 
     func image(_ name: String, _ size: CGFloat, at center: CGPoint) {
-        ctx.drawSymbol(name, centerXPt: Float(center.x), centerYPt: Float(center.y), pointSize: size, color: Color(0xffffff), opacity: alpha, clipPt: clip, keepsColor: true)
+        ctx.drawSymbol(name, centerXPt: Float(center.x), centerYPt: Float(center.y), pointSize: size, color: Color(0xffffff), opacity: alpha, clipPt: clip, layer: layer, keepsColor: true)
     }
 }
 
 extension Pen {
+    private func account(_ account: Account, width: CGFloat, y: CGFloat) {
+        let balance = String(account.balance), middle = y + 19.5
+        image("coin", 16, at: CGPoint(x: width - 21, y: middle))
+        var x = width - 33 - ctx.atlas.measureWidth(text: balance, role: .monoMedium, sizePt: 13)
+        text(balance, x: x, middle: middle, .monoMedium, 13, Theme.mint)
+        let room = Int((x - 7 - 190) / ctx.atlas.measureWidth(text: "0", role: .monoMedium, sizePt: 13))
+        let name = account.name.count > room ? account.name.prefix(max(0, room - 1)) + "…" : account.name
+        x -= 7 + ctx.atlas.measureWidth(text: name, role: .monoMedium, sizePt: 13)
+        text(name, x: x, middle: middle, .monoMedium, 13, Theme.nightText)
+        if let avatar = account.avatar {
+            let key = "avatar\(avatar.hashValue)"
+            if Sprites.avatars[key] == nil { Sprites.avatars[key] = avatar }
+            x -= 35
+            image(key, 28, at: CGPoint(x: x + 14, y: middle))
+        }
+        hit("account", CGRect(x: x - 6, y: y, width: width - x + 6, height: 39), label: account.name, value: "\(balance) streetcred", radius: 0, tint: Theme.nightText)
+    }
+
     func toolbar(width: CGFloat, y: CGFloat, selected: Int?) {
         let pen = self, atlas = ctx.atlas
         pen.fill(CGRect(x: 0, y: y, width: width, height: 79), Theme.night)
@@ -339,8 +363,14 @@ extension Pen {
         pen.fill(CGRect(x: 56, y: y + 7, width: 84.2, height: 25), Theme.sun)
         pen.icon(.plus, 16, at: CGPoint(x: 69, y: y + 19.5), Theme.night)
         pen.text("Submit", x: 84, middle: y + 19.5, .monoMedium, 13, Theme.night)
-        let login = atlas.measureWidth(text: "Log in", role: .monoMedium, sizePt: 13)
-        pen.text("Log in", x: width - 13 - login, middle: y + 19.5, .monoMedium, 13, Theme.nightText)
+        switch Session.shared.state {
+        case .guest:
+            let login = atlas.measureWidth(text: "Log in", role: .monoMedium, sizePt: 13)
+            pen.text("Log in", x: width - 13 - login, middle: y + 19.5, .monoMedium, 13, Theme.nightText)
+            pen.hit("login", CGRect(x: width - 26 - login, y: y, width: 26 + login, height: 39), label: "Log in", radius: 0, tint: Theme.nightText)
+        case .pending: break
+        case .member(let account): pen.account(account, width: width, y: y)
+        }
 
         var x: CGFloat = 13
         let gap = min(26, max(9, width / 4 - 71))

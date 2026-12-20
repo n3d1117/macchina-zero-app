@@ -23,7 +23,19 @@ final class HomeViewController: CanvasViewController {
         title = path == "/" ? "Top" : path == "/new" ? "New" : path.split(separator: "/").last.map(String.init)
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: HomeViewController, _) in self.refit() }
         screen.loadNext = { [weak self] path in self?.load(path) }
+        screen.logIn = { [weak self] in self?.present(UINavigationController(rootViewController: LoginViewController()), animated: true) }
+        screen.showAccount = { [weak self] in self?.showAccount() }
         screen.open = { [weak self] story in self?.navigationController?.pushViewController(ThreadViewController(story: story), animated: true) }
+    }
+
+    private func showAccount() {
+        guard case .member(let account) = Session.shared.state else { return }
+        let sheet = UIAlertController(title: account.name, message: "\(account.balance) streetcred", preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "Log Out", style: .destructive) { _ in Session.shared.logOut() })
+        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        sheet.popoverPresentationController?.sourceView = view
+        sheet.popoverPresentationController?.sourceRect = canvas.lastScene?.hitRegions.first { $0.id == "account" }?.rectPt ?? view.bounds
+        present(sheet, animated: true)
     }
 
     override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -65,10 +77,11 @@ final class HomeViewController: CanvasViewController {
 
     private func load(_ path: String) {
         guard loading == nil else { return }
-        let width = view.bounds.width, scale = traitCollection.displayScale
+        let width = view.bounds.width, scale = traitCollection.displayScale, epoch = Session.shared.epoch
         loading = Task {
             do {
                 let page = try await client.feed(path) { [weak self] html in
+                    if let viewer = try? MZParser.viewer(html) { Task { @MainActor in Session.shared.receive(viewer, from: epoch) } }
                     if path == "/" { Task { @MainActor in (self?.navigationController as? Navigation)?.masthead.refresh(html) } }
                 }
                 let stories = page.items.compactMap { if case .story(let story) = $0 { story } else { nil } }

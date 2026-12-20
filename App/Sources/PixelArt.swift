@@ -37,6 +37,12 @@ nonisolated enum PixelArt {
         }
     }
 
+    static func coin(size: CGFloat, scale: CGFloat) -> CGImage? {
+        draw(width: size, height: size, scale: scale) { c in
+            art(resource("coin"), in: CGRect(x: 0, y: 0, width: size, height: size), units: CGSize(width: 16, height: 16), c)
+        }
+    }
+
     static func reaction(_ kind: ReactionKind, size: CGFloat, scale: CGFloat) -> CGImage? {
         let symbol = resource("reactions").components(separatedBy: "<symbol ").first { $0.hasPrefix("id=\"\(kind.rawValue)\"") } ?? ""
         return draw(width: size, height: size, scale: scale) { c in

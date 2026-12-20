@@ -1,3 +1,4 @@
+import SafariServices
 import UIKit
 
 @main
@@ -8,10 +9,17 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 
     func scene(_ scene: UIScene, willConnectTo session: UISceneSession, options: UIScene.ConnectionOptions) {
         guard let scene = scene as? UIWindowScene else { return }
-        let window = UIWindow(windowScene: scene)
+        let window = Window(windowScene: scene)
         window.rootViewController = Navigation(rootViewController: HomeViewController())
         window.makeKeyAndVisible()
         self.window = window
+    }
+}
+
+final class Window: UIWindow {
+    override func sendEvent(_ event: UIEvent) {
+        if event.allTouches?.contains(where: { $0.phase == .began }) == true { Session.shared.touch() }
+        super.sendEvent(event)
     }
 }
 
@@ -26,6 +34,11 @@ final class Navigation: UINavigationController, UIGestureRecognizerDelegate, UIN
         delegate = self
         additionalSafeAreaInsets.top = Masthead.height
         view.addSubview(masthead.canvas)
+        Session.shared.start(isReading: { [weak self] in !(self?.presentedViewController is SFSafariViewController) && UIApplication.shared.applicationState != .background }) { [weak self] in
+            guard let self else { return }
+            masthead.canvas.requestRender()
+            for case let page as CanvasViewController in viewControllers { page.canvas.requestRender() }
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(returned), name: UIApplication.willEnterForegroundNotification, object: nil)
     }
 
@@ -35,9 +48,14 @@ final class Navigation: UINavigationController, UIGestureRecognizerDelegate, UIN
         masthead.layout(width: view.bounds.width, inset: view.window?.safeAreaInsets.top ?? 0)
     }
 
-    @objc private func returned() { masthead.returned() }
+    @objc private func returned() {
+        masthead.returned()
+        Session.shared.opened()
+    }
 
     func navigationController(_ navigationController: UINavigationController, willShow viewController: UIViewController, animated: Bool) { masthead.canvas.requestRender() }
+
+    func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController, animated: Bool) { Session.shared.opened() }
 
     override var childForStatusBarStyle: UIViewController? { topViewController }
 

@@ -132,6 +132,22 @@ struct PageParser {
         return ProfilePage(profile: profile, feed: try feedItems())
     }
 
+    mutating func viewer() throws(ParseError) -> Viewer {
+        try s.require("<div class=\"tools\">")
+        guard let login = s.find("<a class=\"login\" href=\"/", from: s.pos) else { throw .missing("login", offset: s.pos) }
+        if s.has("<a class=\"login\" href=\"/login", at: login) { return .guest }
+        try s.require("data-csrf=\"")
+        let csrf = s.text(try s.take(until: "\""))
+        s.pos = login
+        let picture = try avatar()
+        try s.require("<span>")
+        let name = s.text(try s.take(until: "</span>"))
+        try s.require("data-balance>")
+        let balance = try s.integer()
+        let held = s.skip("<form hidden id=\"visit\"") && s.skip("data-held=\"") ? try s.integer() : 0
+        return .member(Account(name: name, avatar: picture, balance: balance, held: held, csrf: csrf))
+    }
+
     mutating func communities() throws(ParseError) -> CommunitiesPage {
         try s.require("<form class=\"community-search\"")
         var page = CommunitiesPage(communities: [], proposals: [])
@@ -187,7 +203,13 @@ struct PageParser {
         let title = s.text(try a.take(until: "</a>"))
         guard let meta = a.find("<div class=\"meta\">", from: a.pos) else { throw .missing("meta", offset: a.pos) }
         var url: String?, domain: String?
-        if s[target.lowerBound] != UInt8(ascii: "/") { url = s.text(target) }
+        if s[target.lowerBound] != UInt8(ascii: "/") {
+            url = s.text(target)
+        } else {
+            // Members can choose to have headlines open the discussion.
+            var links = s.slice(a.pos, meta)
+            if links.skip("<a class=\"domain\" href=\"") || links.skip("<a class=\"story-source\" href=\"") { url = s.text(try links.take(until: "\"")) }
+        }
         if let d = a.find("class=\"domain\"", from: a.pos, to: meta), let open = a.index(of: 0x3e, from: d), let close = a.find("<", from: open, to: meta) {
             domain = s.text(open + 1..<close)
         }
@@ -253,7 +275,7 @@ struct PageParser {
         comment.markdown = writer.convert(text)
         if a.skip("<div class=\"reactions\">"), s.has("<span class=\"reaction-counts\"", at: a.pos),
            let stop = a.find("<div class=\"actions\">", from: a.pos) {
-            var r = s.slice(a.pos, stop)
+            var r = s.slice(a.pos, a.find("<form", from: a.pos, to: stop) ?? stop)
             while r.skip("reactions.svg") {
                 try r.require("#")
                 let name = s.text(try r.take(until: "\""))
