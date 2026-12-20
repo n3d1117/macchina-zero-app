@@ -4,14 +4,15 @@ import ZeroKitIOS
 
 final class ThreadViewController: CanvasViewController {
     private let story: Story
+    private let comment: Int?
     private var screen: ThreadScreen?
     private var producer: Task<Void, Never>?
     private var consumer: Task<Void, Never>?
-    private var opening: Task<Void, Never>?
     private var refitting: Task<Void, Never>?
 
-    init(story: Story) {
+    init(story: Story, comment: Int? = nil) {
         self.story = story
+        self.comment = comment
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -20,18 +21,12 @@ final class ThreadViewController: CanvasViewController {
     isolated deinit {
         producer?.cancel()
         consumer?.cancel()
-        opening?.cancel()
         refitting?.cancel()
     }
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
         Visited.insert(story.id)
-    }
-
-    override func viewDidDisappear(_ animated: Bool) {
-        super.viewDidDisappear(animated)
-        opening?.cancel()
     }
 
     override func viewDidLoad() {
@@ -54,40 +49,17 @@ final class ThreadViewController: CanvasViewController {
         }
         screen.retry = { [weak self] in self?.load() }
         screen.layoutChanged = { [weak self] in self?.layoutChanged() }
+        if let comment { screen.jump(to: comment) }
         self.screen = screen
         canvas.controller = screen
         load()
     }
 
-    private func open(_ url: URL) {
-        opening?.cancel()
-        guard let id = Self.item(url) else { return browse(url) }
-        opening = Task { [weak self] in
-            let story = try? await Self.story(id)
-            guard let self, !Task.isCancelled, navigationController?.topViewController === self,
-                  navigationController?.transitionCoordinator == nil, presentedViewController == nil else { return }
-            if let story {
-                navigationController?.pushViewController(ThreadViewController(story: story), animated: true)
-            } else {
-                browse(url)
-            }
-        }
-    }
-
-    private static func item(_ url: URL) -> Int? {
-        guard url.host() == MZClient.site.host(), url.query() == nil, url.fragment() == nil,
-              url.pathComponents.count >= 3, url.pathComponents[1] == "item" else { return nil }
-        return Int(url.pathComponents[2])
-    }
-
-    @concurrent private static func story(_ id: Int) async throws -> Story? {
-        struct Found: Error { let story: Story? }
-        do {
-            try await MZClient().thread(id, isolation: nil) { if case .header(let header) = $0 { throw Found(story: header.story) } }
-        } catch let found as Found {
-            return found.story
-        }
-        return nil
+    override func showInPlace(_ id: Int, comment: Int?) -> Bool {
+        guard id == story.id, let screen else { return false }
+        screen.jump(to: comment)
+        canvas.requestRender()
+        return true
     }
 
     private func refit() {

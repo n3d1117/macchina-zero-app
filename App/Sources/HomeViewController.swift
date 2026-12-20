@@ -3,17 +3,26 @@ import UIKit
 import ZeroKitIOS
 
 final class HomeViewController: CanvasViewController {
-    private lazy var screen = HomeScreen(atlas: canvas.renderContext.atlas, scale: traitCollection.displayScale, zoom: Zoom(traitCollection), scrollView: scrollView)
+    private lazy var screen = HomeScreen(path: path, atlas: canvas.renderContext.atlas, scale: traitCollection.displayScale, zoom: Zoom(traitCollection), scrollView: scrollView)
     private let client = MZClient()
+    private let path: String
     private var loading: Task<Void, Never>?
     private var refitting: Task<Void, Never>?
     private var hasAppeared = false
+
+    init(path: String = "/") {
+        self.path = path
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         canvas.controller = screen
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: HomeViewController, _) in self.refit() }
         screen.loadNext = { [weak self] path in self?.load(path) }
+        screen.back = { [weak self] in self?.navigationController?.popViewController(animated: true) }
         screen.open = { [weak self] story in self?.navigationController?.pushViewController(ThreadViewController(story: story), animated: true) }
     }
 
@@ -40,7 +49,7 @@ final class HomeViewController: CanvasViewController {
             await screen.loadMasthead(width: view.bounds.width, scale: traitCollection.displayScale)
             canvas.requestRender()
         }
-        load("/")
+        load(path)
     }
 
     private func refit() {

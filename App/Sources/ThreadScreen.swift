@@ -50,6 +50,8 @@ final class ThreadScreen: CanvasPage {
         var openness: CGFloat = 1
     }
     private var fold: Fold?
+    private var current: Int?
+    private var target: Int?
     private static let foldDuration: CFTimeInterval = 0.24
 
     init(story: Story, atlas: GlyphAtlas, scale: CGFloat, zoom: Zoom, width: CGFloat, scrollView: UIScrollView) {
@@ -232,7 +234,7 @@ final class ThreadScreen: CanvasPage {
 
     /// Rows only appear once their glyphs are in the atlas, so drawing never waits for rasterization.
     private func prepareRows() {
-        let deadline = CACurrentMediaTime() + 0.0015
+        let deadline = CACurrentMediaTime() + (target == nil || scrollView.isTracking || scrollView.isDecelerating ? 0.0015 : 0.006)
         while let lead = incomingBody, CACurrentMediaTime() < deadline {
             if prepared < lead.ink.texts.count {
                 let text = lead.ink.texts[prepared]
@@ -299,6 +301,7 @@ final class ThreadScreen: CanvasPage {
         self.safeArea = safeArea
         if fold == nil { prepareRows() }
         if needsLayout, fold == nil { relayout() }
+        if fold == nil, let i = targetRow { unfold(i) }
         if var f = fold {
             let t = min(1, (now - f.start) / Self.foldDuration)
             let eased = 1 - pow(1 - t, 3)
@@ -313,6 +316,7 @@ final class ThreadScreen: CanvasPage {
         let height = max(safeArea.top + total + safeArea.bottom, min(scrollView.contentSize.height, scrollView.contentOffset.y + viewportPt.height))
         let size = CGSize(width: viewportPt.width, height: height)
         if scrollView.contentSize != size { scrollView.contentSize = size }
+        if target != nil { seek(limit: safeArea.top + total + safeArea.bottom - viewportPt.height) }
         return preparing || fold != nil || scrollView.isTracking || scrollView.isDecelerating
     }
 
@@ -349,12 +353,17 @@ final class ThreadScreen: CanvasPage {
     // MARK: Drawing
 
     func buildScene(ctx: RenderContext, viewportPt: CGSize, safeArea: UIEdgeInsets, scale: Float, isLightMode: Bool, activeTouchPt: CGPoint?, pressedID: String?) {
+        draw(ctx, viewportPt, top: safeArea.top - scrollView.contentOffset.y, isLightMode: isLightMode, pressedID: pressedID)
+        ctx.addRect(CGRect(x: 0, y: 0, width: viewportPt.width, height: safeArea.top), fill: Theme.sky, layer: .overlay)
+    }
+
+    func draw(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?) {
         var pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark, pressed: pressedID)
-        let width = viewportPt.width, top = safeArea.top - scrollView.contentOffset.y
+        let width = viewportPt.width
         ctx.clearColor = pen.theme.paper
         if top > 0 { pen.fill(CGRect(x: 0, y: 0, width: width, height: top), Theme.sky) }
         if top + HomeScreen.headerHeight > 0 {
-            pen.header(width: width, y: top, masthead: HomeScreen.masthead, selected: nil)
+            pen.header(width: width, y: top, masthead: HomeScreen.masthead, selected: nil, back: true)
             pen.hit("back", CGRect(x: 0, y: top + 74, width: 54, height: 39), label: "Back", radius: 0, tint: Theme.nightText)
         }
         drawLead(pen, width, top)
@@ -392,7 +401,6 @@ final class ThreadScreen: CanvasPage {
             }
             if state == .failed { pen.hit("retry", CGRect(x: 0, y: y, width: width, height: height), label: message) }
         }
-        pen.fill(CGRect(x: 0, y: 0, width: width, height: safeArea.top), Theme.sky, layer: .overlay)
     }
 
     private func color(_ tone: StoryRow.Tone, _ theme: Theme) -> Color {
@@ -453,6 +461,7 @@ final class ThreadScreen: CanvasPage {
             register(body.ink, prefix: "lead", dy: dy, pen)
             bar += 7 + body.height
         }
+        pen.hit("post", CGRect(x: 0, y: y, width: width, height: bar - y), z: -1, isInteractive: false)
         pen.fill(CGRect(x: 0, y: bar, width: width, height: zoom.bar(87)), theme.tint)
         pen.fill(CGRect(x: 0, y: bar + zoom.bar(87), width: width, height: 1), theme.line)
         pen.text("\(count) \(count == 1 ? "comment" : "comments")", x: 14, middle: bar + zoom.bar(28), .bold, zoom.bar(22), theme.ink)
@@ -478,6 +487,10 @@ final class ThreadScreen: CanvasPage {
         let row = rows[i], zoom = row.zoom, theme = pen.theme, top = blockTop + gap(i)
         let isCollapsed = collapsed[i] && fold?.row != i || (fold?.row == i && fold!.openness < 0.5)
         let width = row.right + 8
+        if row.id == current {
+            let from = part == .body ? row.headingHeight + 4 : -4, isOpen = part != .heading && (!collapsed[i] || fold?.row == i)
+            pen.fill(CGRect(x: row.rowX - 4, y: top + from, width: row.right - row.rowX + 8, height: (isOpen ? row.height(collapsed: false) : row.headingHeight) + 4 - from), theme.selected)
+        }
         if part != .body {
             if row.depth == 0, i > 0 {
                 pen.fill(CGRect(x: 0, y: blockTop + 7, width: width, height: 1), theme.line)
@@ -498,10 +511,11 @@ final class ThreadScreen: CanvasPage {
             if let avatar = row.avatar { pen.image(avatar, zoom.icon(30), at: CGPoint(x: row.avatarCenter.x, y: top + row.avatarCenter.y)) }
             let label = collapsed[i] ? "[+ \(end(i) - i)]" : "[−]"
             let w = atlas.measureWidth(text: label, role: .mono, sizePt: zoom.icon(14))
-            pen.text(label, x: row.right - zoom.icon(19) - w / 2, middle: top + row.avatarCenter.y, .mono, zoom.icon(14), theme.active)
+            let edge = row.right - zoom.icon(19) + atlas.measureWidth(text: "[−]", role: .mono, sizePt: zoom.icon(14)) / 2
+            pen.text(label, x: edge - w, middle: top + row.avatarCenter.y, .mono, zoom.icon(14), theme.active)
 
             pen.hit("fold.\(i)", CGRect(x: row.rowX, y: top - 4, width: width - row.rowX, height: row.headingHeight + 8), label: row.label,
-                    value: collapsed[i] ? "collapsed, \(end(i) - i) comments" : "expanded", highlights: false)
+                    value: (row.id == current ? "linked comment, " : "") + (collapsed[i] ? "collapsed, \(end(i) - i) comments" : "expanded"), highlights: false)
             if let parent = row.parent {
                 pen.hit("parent.\(i)", parent.rect.offsetBy(dx: 0, dy: top), role: .link, z: 1)
             }
@@ -509,6 +523,8 @@ final class ThreadScreen: CanvasPage {
         guard part != .heading, !collapsed[i] || fold?.row == i else { return }
         let bodyTop = top + row.headingHeight + CommentLayout.gap
         draw(row.body, pen, dy: bodyTop)
+        pen.hit("comment.\(i)", CGRect(x: row.rowX, y: bodyTop, width: width - row.rowX, height: row.height(collapsed: false) - row.headingHeight - CommentLayout.gap),
+                z: -1, isInteractive: false)
         pen.hit("body.\(i)", CGRect(x: row.contentX, y: bodyTop, width: row.right - row.contentX, height: row.bodyHeight),
                 role: .staticText, label: row.body.plain, isInteractive: false)
         register(row.body, prefix: "c\(i)", dy: bodyTop, pen)
@@ -521,30 +537,33 @@ final class ThreadScreen: CanvasPage {
     }
 
     func menu(for id: String) -> Menu? {
-        if let url = links[id] { return Menu(items: [.tap(id, title: "Open Link", symbol: "safari"), .copyLink(url), .share(url)]) }
-        if id == "body.lead" { return body.map { Menu(items: [.copyText($0.ink.plain.trimmingCharacters(in: .newlines))]) } }
-        let parts = id.split(separator: ".")
-        guard let i = parts.last.flatMap({ Int($0) }), i < rows.count, parts[0] == "fold" || parts[0] == "body" else { return nil }
-        var items: [Menu.Item] = rows[i].live ? [.copyText(rows[i].body.plain.trimmingCharacters(in: .newlines))] : []
-        if parts[0] == "fold" {
-            items.append(.tap(id, title: collapsed[i] ? "Expand" : "Collapse", symbol: collapsed[i] ? "chevron.down" : "chevron.up"))
-            if rows[i].parent != nil { items.append(.tap("parent.\(i)", title: "Go to Parent", symbol: "arrow.turn.left.up")) }
+        if ["post", "story", "body.lead"].contains(id) {
+            let link = CanvasViewController.item(lead.story.id)
+            var items: [Menu.Item] = links["story"] == nil ? [] : [.tap("story", title: "Open Link", symbol: "safari")]
+            if let body, body.height > 0 { items.append(.copyText(body.ink.plain.trimmingCharacters(in: .newlines))) }
+            return Menu(items: items + [.copyLink(link), .share(link)], regions: ["post"])
         }
-        return items.isEmpty ? nil : Menu(items: items)
+        if let url = links[id] { return Menu(items: [.tap(id, title: "Open Link", symbol: "safari"), .copyLink(url), .share(url)]) }
+        let parts = id.split(separator: ".")
+        guard let i = parts.last.flatMap({ Int($0) }), i < rows.count, ["fold", "parent", "comment", "body"].contains(parts[0]) else { return nil }
+        var items: [Menu.Item] = rows[i].live ? [.copyText(rows[i].body.plain.trimmingCharacters(in: .newlines))] : []
+        items.append(.tap("fold.\(i)", title: collapsed[i] ? "Expand" : "Collapse", symbol: collapsed[i] ? "chevron.down" : "chevron.up"))
+        if rows[i].parent != nil { items.append(.tap("parent.\(i)", title: "Go to Parent", symbol: "arrow.turn.left.up")) }
+        return Menu(items: items, regions: ["fold.\(i)", "comment.\(i)"])
     }
 
-    func selectable(_ id: String) -> (frame: CGRect, text: () -> BodyText)? {
+    func selectable(_ id: String) -> Selectable? {
         guard fold == nil, id.hasPrefix("body.") else { return nil }
         let width = width
         if id == "body.lead" {
             guard let body, body.height > 0 else { return nil }
-            return (CGRect(x: 0, y: safeArea.top + HomeScreen.headerHeight + lead.height + 7, width: width, height: body.height),
-                    { ThreadLayout.text(body.markdown, story: true, x: 14, width: width - 28, zoom: body.zoom) })
+            return Selectable(frame: CGRect(x: 0, y: safeArea.top + HomeScreen.headerHeight + lead.height + 7, width: width, height: body.height), lines: body.ink.lines,
+                              text: { ThreadLayout.text(body.markdown, story: true, x: 14, width: width - 28, zoom: body.zoom) })
         }
         guard let i = Int(id.dropFirst(5)), i < rows.count, rows[i].live, !collapsed[i], let k = index(of: i) else { return nil }
         let row = rows[i], y = safeArea.top + tops[k] + gap(i) + row.headingHeight + CommentLayout.gap
-        return (CGRect(x: 0, y: y, width: width, height: row.bodyHeight),
-                { ThreadLayout.text(row.comment.markdown, story: false, x: row.contentX, width: row.right - row.contentX, zoom: row.zoom) })
+        return Selectable(frame: CGRect(x: 0, y: y, width: width, height: row.bodyHeight), lines: row.body.lines,
+                          text: { ThreadLayout.text(row.comment.markdown, story: false, x: row.contentX, width: row.right - row.contentX, zoom: row.zoom) })
     }
 
     // MARK: Input
@@ -554,7 +573,11 @@ final class ThreadScreen: CanvasPage {
         switch parts.first {
         case "back": perform(.back)
         case "retry": reload()
-        case "fold": if let i = parts.last.flatMap({ Int($0) }), i < rows.count { toggle(i) }
+        case "fold", "comment", "body":
+            if let i = parts.last.flatMap({ Int($0) }), i < rows.count {
+                toggle(i)
+                if fold?.closing == true { revealHeading(i) }
+            }
         case "parent":
             if let i = parts.last.flatMap({ Int($0) }), i < rows.count, let id = rows[i].parent?.id, let parent = rows.firstIndex(where: { $0.id == id }) { scroll(to: parent) }
         default:
@@ -562,11 +585,51 @@ final class ThreadScreen: CanvasPage {
         }
     }
 
+    private func revealHeading(_ i: Int) {
+        guard let k = index(of: i) else { return }
+        let heading = tops[k] + gap(i)
+        if scrollView.contentOffset.y > heading { scrollView.setContentOffset(CGPoint(x: 0, y: max(0, heading - 12)), animated: true) }
+    }
+
+    func jump(to id: Int?) {
+        current = id
+        target = id
+        guard let id else { return scrollView.setContentOffset(.zero, animated: true) }
+        if let i = rows.firstIndex(where: { $0.id == id }) {
+            target = nil
+            scroll(to: i)
+        }
+    }
+
+    /// Follows a linked comment while its thread is still streaming in.
+    private func seek(limit: CGFloat) {
+        guard !scrollView.isTracking else { return target = nil }
+        guard fold == nil else { return }
+        let row = targetRow
+        if state == .done || (state == .failed && row != nil), incoming.isEmpty, incomingBody == nil { target = nil }
+        guard let row, let k = index(of: row) else { return }
+        let top = tops[k] + gap(row) - 12
+        scrollView.contentOffset.y = max(0, min(top, limit))
+        if top <= limit { target = nil }
+    }
+
+    private var targetRow: Int? { target.flatMap { id in rows.firstIndex { $0.id == id } } }
+
+    private func unfold(_ i: Int) {
+        let hidden = (0..<i).filter { collapsed[$0] && end($0) > i }
+        guard !hidden.isEmpty else { return }
+        for n in hidden { collapsed[n] = false }
+        relayout(anchored: false)
+    }
+
     private func scroll(to i: Int) {
+        target = nil
         finishFold()
+        if needsLayout { relayout() }
+        unfold(i)
         guard let k = index(of: i) else { return }
         let target = tops[k] + gap(i) - 12
-        let limit = max(0, scrollView.contentSize.height - scrollView.bounds.height)
+        let limit = max(0, max(scrollView.contentSize.height, safeArea.top + bottom + safeArea.bottom) - scrollView.bounds.height)
         scrollView.setContentOffset(CGPoint(x: 0, y: min(limit, max(0, target))), animated: true)
     }
 }

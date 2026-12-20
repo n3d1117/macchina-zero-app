@@ -29,6 +29,7 @@ nonisolated struct Ink {
     var texts: [StoryRow.Text] = []
     var boxes: [Box] = []
     var links: [(rect: CGRect, url: URL, id: Int, label: String)] = []
+    var lines: [CGRect] = []
     var plain = ""
 }
 
@@ -167,9 +168,10 @@ nonisolated struct Flow {
                 }
                 if let url = part.link { ink.links.append((CGRect(x: left, y: y, width: right - left, height: leading), url, part.id, text.substring(with: part.range))) }
             }
+            let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+            ink.lines.append(CGRect(x: x, y: y, width: width - CGFloat(CTLineGetTrailingWhitespaceWidth(line)), height: leading))
             if let first = pieces.first, let last = pieces.last {
                 let range = NSRange(location: first.start, length: last.start + last.source.length - first.start)
-                let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
                 lines.append(BodyText.Line(line: line, rect: CGRect(x: x, y: y, width: width, height: leading), range: range, pieces: pieces))
             }
             y += leading
@@ -277,7 +279,7 @@ nonisolated struct ThreadLayout {
     }
 
     private func heading(_ c: Comment, into row: inout CommentLayout) {
-        let size = zoom(12), side = zoom.icon(30), badge = zoom(27.8), room = row.right - row.contentX - zoom.icon(46)
+        let size = zoom(12), side = zoom.icon(30), badge = zoom(27.8), room = row.right - row.contentX - zoom.icon(67)
         func text(_ s: String, _ role: FontRole, _ tone: StoryRow.Tone, beside used: CGFloat = 0) -> Piece {
             let s = Fonts.fit(s, role, size, in: room - used)
             return Piece(kind: .text(s, role, tone), width: Fonts.width(s, role, size))

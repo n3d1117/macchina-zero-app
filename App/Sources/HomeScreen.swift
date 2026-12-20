@@ -21,6 +21,8 @@ final class HomeScreen: CanvasPage {
     private static let pagerHeight: CGFloat = 50
 
     var loadNext: (String) -> Void = { _ in }
+    var back: () -> Void = {}
+    private let path: String
     private let scrollView: UIScrollView
     private var message: String?
     private var pagingFailed = false
@@ -36,7 +38,8 @@ final class HomeScreen: CanvasPage {
     private let scale: Float
     var zoom: Zoom
 
-    init(atlas: GlyphAtlas, scale: CGFloat, zoom: Zoom, scrollView: UIScrollView) {
+    init(path: String, atlas: GlyphAtlas, scale: CGFloat, zoom: Zoom, scrollView: UIScrollView) {
+        self.path = path
         self.scrollView = scrollView
         self.atlas = atlas
         self.scale = Float(scale)
@@ -72,7 +75,7 @@ final class HomeScreen: CanvasPage {
     func append(_ page: [StoryRow], next: String?) {
         incoming += page.filter { known.insert($0.id).inserted }
         self.next = next.flatMap { visited.insert($0).inserted ? $0 : nil }
-        message = nil
+        message = rows.isEmpty && incoming.isEmpty ? "No posts yet." : nil
     }
 
     /// Rows only appear once their glyphs are in the atlas, so drawing never waits for rasterization.
@@ -117,7 +120,7 @@ final class HomeScreen: CanvasPage {
 
     func retry() {
         pagingFailed = false
-        if rows.isEmpty { loadNext("/") }
+        if rows.isEmpty { loadNext(path) }
     }
 
     func step(dt: Float, viewportPt: CGSize, safeArea: UIEdgeInsets, now: CFTimeInterval) -> Bool {
@@ -173,6 +176,7 @@ final class HomeScreen: CanvasPage {
     }
 
     func handleTap(id: String, pointPt: CGPoint) {
+        if id == "back" { return back() }
         guard id.hasPrefix("story."), let i = Int(id.dropFirst(6)), i < rows.count else { return retry() }
         selected = rows[i].row.id
         reselect()
@@ -186,11 +190,19 @@ final class HomeScreen: CanvasPage {
     }
 
     func buildScene(ctx: RenderContext, viewportPt: CGSize, safeArea: UIEdgeInsets, scale: Float, isLightMode: Bool, activeTouchPt: CGPoint?, pressedID: String?) {
+        draw(ctx, viewportPt, top: safeArea.top - scrollView.contentOffset.y, isLightMode: isLightMode, pressedID: pressedID)
+        ctx.addRect(CGRect(x: 0, y: 0, width: viewportPt.width, height: safeArea.top), fill: Theme.sky, layer: .overlay)
+    }
+
+    func draw(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?) {
         let pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark, pressed: pressedID)
-        let width = viewportPt.width, top = safeArea.top - scrollView.contentOffset.y
+        let width = viewportPt.width
         ctx.clearColor = pen.theme.paper
         if top > 0 { pen.fill(CGRect(x: 0, y: 0, width: width, height: top), Theme.sky) }
-        if top + Self.headerHeight > 0 { pen.header(width: width, y: top, masthead: Self.masthead, selected: 0) }
+        if top + Self.headerHeight > 0 {
+            pen.header(width: width, y: top, masthead: Self.masthead, selected: path == "/" ? 0 : path == "/new" ? 1 : nil, back: path != "/")
+            if path != "/" { pen.hit("back", CGRect(x: 0, y: top + 74, width: 54, height: 39), label: "Back", radius: 0, tint: Theme.nightText) }
+        }
 
         for i in firstVisible(at: -top - pen.margin)..<rows.count {
             let (y, row) = rows[i]
@@ -211,7 +223,6 @@ final class HomeScreen: CanvasPage {
                 pen.text(line, x: x, middle: top + contentHeight + 60 + CGFloat(i) * zoom(22), .regular, zoom(15), pen.theme.muted)
             }
         }
-        pen.fill(CGRect(x: 0, y: 0, width: width, height: safeArea.top), Theme.sky, layer: .overlay)
     }
 
     private func firstVisible(at offset: CGFloat) -> Int {
@@ -337,7 +348,7 @@ struct Pen {
 }
 
 extension Pen {
-    func header(width: CGFloat, y: CGFloat, masthead: (any MTLTexture)?, selected: Int?) {
+    func header(width: CGFloat, y: CGFloat, masthead: (any MTLTexture)?, selected: Int?, back: Bool) {
         let pen = self, atlas = ctx.atlas
         if let masthead {
             pen.ctx.addIconSprite(CGRect(x: 0, y: y, width: width, height: 74), texture: masthead, nearestSampling: true, layer: .baseChrome)
@@ -345,7 +356,7 @@ extension Pen {
         pen.fill(CGRect(x: 0, y: y + 74, width: width, height: 79), Theme.night)
         pen.fill(CGRect(x: 0, y: y + 113, width: width, height: 1), Theme.nightLine)
 
-        pen.icon(selected == nil ? .back : .search, 18, at: CGPoint(x: 27, y: y + 93.5), Theme.nightText)
+        pen.icon(back ? .back : .search, 18, at: CGPoint(x: 27, y: y + 93.5), Theme.nightText)
         pen.fill(CGRect(x: 58, y: y + 83, width: 84.2, height: 25), Theme.sunShadow)
         pen.fill(CGRect(x: 56, y: y + 81, width: 84.2, height: 25), Theme.sun)
         pen.icon(.plus, 16, at: CGPoint(x: 69, y: y + 93.5), Theme.night)

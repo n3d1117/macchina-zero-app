@@ -5,14 +5,25 @@ import ZeroKitCore
 import ZeroKitIOS
 
 protocol CanvasPage: ZeroKitIOSPageController {
+    func draw(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?)
     func menu(for id: String) -> Menu?
     func browsed(_ id: String)
-    func selectable(_ id: String) -> (frame: CGRect, text: () -> BodyText)?
+    func selectable(_ id: String) -> Selectable?
 }
 
 extension CanvasPage {
     func browsed(_ id: String) {}
-    func selectable(_ id: String) -> (frame: CGRect, text: () -> BodyText)? { nil }
+    func selectable(_ id: String) -> Selectable? { nil }
+}
+
+struct Selectable {
+    let frame: CGRect
+    let lines: [CGRect]
+    let text: () -> BodyText
+
+    func contains(_ point: CGPoint) -> Bool {
+        lines.contains { $0.insetBy(dx: -8, dy: 0).offsetBy(dx: frame.minX, dy: frame.minY).contains(point) }
+    }
 }
 
 struct Menu {
@@ -22,6 +33,7 @@ struct Menu {
     }
 
     var items: [Item]
+    var regions: [String] = []
 }
 
 final class CanvasScrollView: UIScrollView {
@@ -61,7 +73,9 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     private var flash: Task<Void, Never>?
     private var isFlashing = false
     private var touchedWhileGliding = false
-    private var menuID: String?
+    private var touchedWhileSelecting = false
+    private var menuRegions: [String] = []
+    private var opening: Task<Void, Never>?
 
     var page: (any CanvasPage)? { canvas.controller as? any CanvasPage }
     var isSelecting: Bool { textHost.hasSelection }
@@ -103,16 +117,23 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         touchedWhileGliding = scrollView.isDecelerating
+        touchedWhileSelecting = textHost.hasSelection
         return true
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
+        other is UITapGestureRecognizer && other.view === textHost
     }
 
     private func hit(_ point: CGPoint) -> HitRegion? { canvas.lastScene?.hitTest(pointPt: point) }
 
+    private func region(_ point: CGPoint) -> HitRegion? { hit(point) ?? canvas.lastScene?.hitTest(pointPt: point, includeNonInteractive: true) }
+
     @objc private func tapped(_ tap: UITapGestureRecognizer) {
         guard !touchedWhileGliding else { return }
-        if textHost.hasSelection { return textHost.clear() }
+        if touchedWhileSelecting || textHost.hasSelection { return textHost.clear() }
         let point = tap.location(in: canvas)
-        guard let id = hit(point)?.id else { return }
+        guard let id = region(point)?.id else { return }
         highlight?.cancel()
         isFlashing = true
         canvas.pressedID = id
@@ -141,12 +162,11 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     // MARK: Selection
 
     private func textTarget(at point: CGPoint) -> UIView? {
-        let point = scrollView.convert(point, to: canvas)
-        guard !scrollView.isDragging, !scrollView.isDecelerating, !textHost.hasSelection, hit(point) == nil,
-              let region = canvas.lastScene?.hitTest(pointPt: point, includeNonInteractive: true),
-              let (frame, text) = page?.selectable(region.id) else { return nil }
-        if textHost.id != region.id { textHost.show(region.id, text) }
-        textHost.frame = frame
+        guard !scrollView.isDragging, !scrollView.isDecelerating, !textHost.hasSelection,
+              let region = region(scrollView.convert(point, to: canvas)), !region.isInteractive,
+              let body = page?.selectable(region.id), body.contains(point) else { return nil }
+        if textHost.id != region.id { textHost.show(region.id, body.text) }
+        textHost.frame = body.frame
         return textHost
     }
 
@@ -162,6 +182,68 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     // MARK: Links
 
     static func item(_ id: Int) -> URL { MZClient.site.appending(path: "item/\(id)") }
+
+    private enum Route {
+        case home
+        case feed(String)
+        case thread(Int, comment: Int?)
+
+        init?(_ url: URL) {
+            guard ["http", "https"].contains(url.scheme?.lowercased()), let host = url.host()?.lowercased(), let site = MZClient.site.host(),
+                  host == site || host == "www." + site else { return nil }
+            let path = url.pathComponents.dropFirst().map { $0 }, query = URLComponents(url: url, resolvingAgainstBaseURL: true)?.queryItems ?? []
+            switch path.first {
+            case nil where query.isEmpty: self = .home
+            case "new" where path.count == 1 && query.isEmpty: self = .feed("/new")
+            case "s" where path.count == 2 && query.isEmpty: self = .feed("/s/" + path[1])
+            case "item" where path.count >= 2:
+                guard let id = Int(path[1]) else { return nil }
+                let anchor = url.fragment().flatMap { $0.hasPrefix("c") ? Int($0.dropFirst()) : nil }
+                self = .thread(id, comment: anchor ?? query.first { $0.name == "focus" || $0.name == "comment" }?.value.flatMap { Int($0) })
+            default: return nil
+            }
+        }
+    }
+
+    func open(_ url: URL) {
+        opening?.cancel()
+        switch Route(url) {
+        case .home: navigationController?.popToRootViewController(animated: true)
+        case .feed(let path): navigationController?.pushViewController(HomeViewController(path: path), animated: true)
+        case .thread(let id, let comment):
+            guard !showInPlace(id, comment: comment) else { return }
+            opening = Task { [weak self] in
+                let story = try? await Self.story(id)
+                guard let self, !Task.isCancelled, navigationController?.topViewController === self,
+                      navigationController?.transitionCoordinator == nil, presentedViewController == nil else { return }
+                if let story {
+                    navigationController?.pushViewController(ThreadViewController(story: story, comment: comment), animated: true)
+                } else {
+                    browse(url)
+                }
+            }
+        case nil: browse(url)
+        }
+    }
+
+    func showInPlace(_ id: Int, comment: Int?) -> Bool { false }
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        opening?.cancel()
+    }
+
+    isolated deinit { opening?.cancel() }
+
+    @concurrent private static func story(_ id: Int) async throws -> Story? {
+        struct Found: Error { let story: Story? }
+        do {
+            try await MZClient().thread(id, isolation: nil) { if case .header(let header) = $0 { throw Found(story: header.story) } }
+        } catch let found as Found {
+            return found.story
+        }
+        return nil
+    }
 
     func browse(_ url: URL) {
         guard presentedViewController == nil else { return }
@@ -181,12 +263,34 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     // MARK: Menus
 
-    private func frame(of id: String) -> CGRect? {
-        let all = canvas.lastScene?.hitRegions.filter { $0.id == id }.map(\.rectPt) ?? []
+    private func fullFrame(of ids: [String]) -> CGRect? {
+        let all = canvas.lastScene?.hitRegions.filter { ids.contains($0.id) }.map(\.rectPt) ?? []
         guard var rect = all.first else { return nil }
         for other in all.dropFirst() { rect = rect.union(other) }
-        rect = rect.intersection(view.bounds.inset(by: UIEdgeInsets(top: view.safeAreaInsets.top, left: 0, bottom: 0, right: 0)))
-        return rect.isEmpty ? nil : rect
+        return rect
+    }
+
+    private func frame(of id: String) -> CGRect? {
+        let rect = fullFrame(of: [id])?.intersection(view.bounds.inset(by: UIEdgeInsets(top: view.safeAreaInsets.top, left: 0, bottom: 0, right: 0)))
+        return rect?.isEmpty == false ? rect : nil
+    }
+
+    private func preview(of ids: [String]) -> (view: UIView, rect: CGRect)? {
+        guard let page, var rect = fullFrame(of: ids) else { return nil }
+        let room = view.bounds.inset(by: view.safeAreaInsets), height = min(rect.height, room.height)
+        rect.origin.y = min(max(rect.minY, room.minY), rect.maxY - height)
+        rect.size.height = height
+        rect = rect.intersection(CGRect(x: 0, y: rect.minY, width: view.bounds.width, height: height))
+        guard !rect.isEmpty else { return nil }
+        let scale = traitCollection.displayScale, size = CGSize(width: view.bounds.width, height: rect.height), ctx = RenderContext(atlas: canvas.renderContext.atlas)
+        ctx.beginFrame(viewportPt: size, scale: Float(scale), isLightMode: canvas.isLightMode)
+        page.draw(ctx, size, top: view.safeAreaInsets.top - scrollView.contentOffset.y - rect.minY, isLightMode: canvas.isLightMode, pressedID: nil)
+        let crop = CGRect(x: rect.minX * scale, y: 0, width: rect.width * scale, height: rect.height * scale).integral
+        guard let image = try? canvas.compositor.encodeOffscreen(scene: ctx.finishScene()).image.cropping(to: crop),
+              let image = image.copy(colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!) else { return nil }
+        let imageView = UIImageView(image: UIImage(cgImage: image, scale: scale, orientation: .up))
+        imageView.frame.size = rect.size
+        return (imageView, rect)
     }
 
     private func title(_ item: Menu.Item) -> (title: String, symbol: String) {
@@ -208,15 +312,17 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         case .copyText(let text): UIPasteboard.general.string = text
         case .browse(let url):
             page?.browsed(id)
-            browse(url)
+            open(url)
         case .tap(let id, _, _): page?.handleTap(id: id, pointPt: .zero)
         }
         canvas.requestRender()
     }
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
-        guard !textHost.hasSelection, let id = hit(interaction.location(in: canvas))?.id, let menu = page?.menu(for: id) else { return nil }
-        menuID = id
+        guard !textHost.hasSelection, let region = region(interaction.location(in: canvas)), let menu = page?.menu(for: region.id),
+              region.isInteractive || page?.selectable(region.id)?.contains(interaction.location(in: scrollView)) != true else { return nil }
+        let id = region.id
+        menuRegions = menu.regions.isEmpty ? [id] : menu.regions
         return UIContextMenuConfiguration(identifier: id as NSString, actionProvider: { [weak self] _ in
             UIMenu(children: menu.items.map { item in
                 let (title, symbol) = self?.title(item) ?? ("", "")
@@ -227,13 +333,22 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
                                 highlightPreviewForItemWithIdentifier identifier: any NSCopying) -> UITargetedPreview? {
-        guard let id = menuID, let rect = frame(of: id) else { return nil }
+        guard let (preview, rect) = preview(of: menuRegions) else { return nil }
         canvas.pressedID = nil
-        guard let snapshot = canvas.resizableSnapshotView(from: rect, afterScreenUpdates: false, withCapInsets: .zero) else { return nil }
-        let parameters = UIPreviewParameters()
-        parameters.visiblePath = UIBezierPath(roundedRect: snapshot.bounds, cornerRadius: 8)
+        let lines = (canvas.lastScene?.hitRegions ?? []).filter { $0.role == .link && menuRegions.contains($0.id) }
+            .map { $0.rectPt.offsetBy(dx: -rect.minX, dy: -rect.minY) }
+        let parameters = lines.isEmpty ? UIPreviewParameters() : UIPreviewParameters(textLineRects: lines.map(NSValue.init(cgRect:)))
+        if lines.isEmpty {
+            parameters.visiblePath = UIBezierPath(roundedRect: preview.bounds, cornerRadius: 8)
+        } else {
+            let mask = CAShapeLayer(), path = CGMutablePath(), paper = (canvas.isLightMode ? Theme.light : Theme.dark).paper
+            path.addRects(lines.map { $0.insetBy(dx: -1, dy: 0) })
+            mask.path = path
+            preview.layer.mask = mask
+            parameters.backgroundColor = UIColor(red: CGFloat(paper.x), green: CGFloat(paper.y), blue: CGFloat(paper.z), alpha: 1)
+        }
         let center = canvas.convert(CGPoint(x: rect.midX, y: rect.midY), to: scrollView)
-        return UITargetedPreview(view: snapshot, parameters: parameters, target: UIPreviewTarget(container: scrollView, center: center))
+        return UITargetedPreview(view: preview, parameters: parameters, target: UIPreviewTarget(container: scrollView, center: center))
     }
 
     // MARK: VoiceOver
