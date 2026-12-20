@@ -79,7 +79,7 @@ final class ThreadScreen: CanvasPage {
 
     func reload() {
         state = .loading
-        rows = []; collapsed = []; ends = []; open = []; incoming = []; incomingBody = nil; links = [:]
+        rows = []; collapsed = []; ends = []; open = []; incoming = []; incomingBody = nil; links = [:]; shifts = [:]
         visible = []; tops = []; bottom = 0
         prepared = 0; fold = nil; needsLayout = true
         retry()
@@ -91,6 +91,7 @@ final class ThreadScreen: CanvasPage {
         finishFold()
         let offset = scrollView.contentOffset.y, before = commentsTop
         self.zoom = zoom
+        shifts = [:]
         lead = StoryRow(lead.story, width: width, scale: CGFloat(scale), zoom: zoom, now: Int(Date().timeIntervalSince1970), lead: true)
         relayout()
         if offset > 0, offset < before { scrollView.contentOffset.y = offset / before * commentsTop }
@@ -412,7 +413,7 @@ final class ThreadScreen: CanvasPage {
         }
     }
 
-    private func draw(_ ink: Ink, _ pen: Pen, dy: CGFloat) {
+    private func draw(_ ink: Ink, _ pen: Pen, dy: CGFloat, id: String? = nil) {
         let theme = pen.theme, high = pen.ctx.viewportPt.height
         for box in ink.boxes where box.rect.maxY + dy > 0 && box.rect.minY + dy < high {
             let fill = switch box.fill {
@@ -427,8 +428,15 @@ final class ThreadScreen: CanvasPage {
                 pen.fill(rect, fill)
             }
         }
-        for text in ink.texts where text.baseline + dy > -40 && text.baseline + dy < high + 40 {
-            pen.text(text.string, x: text.x, baseline: dy + text.baseline, text.role, text.size, color(text.tone, theme))
+        let shifts = id.map { shifts($0, ink) } ?? []
+        for (n, text) in ink.texts.enumerated() where text.baseline + dy > -40 && text.baseline + dy < high + 40 {
+            var pen = pen, x = text.x
+            if let k = ink.codes.firstIndex(where: { $0.texts.contains(n) }) {
+                let box = ink.codes[k].rect.offsetBy(dx: 0, dy: dy)
+                pen.clip = pen.clip.map { $0.intersection(box) } ?? box
+                x -= shifts[k]
+            }
+            pen.text(text.string, x: x, baseline: dy + text.baseline, text.role, text.size, color(text.tone, theme))
         }
     }
 
@@ -456,7 +464,7 @@ final class ThreadScreen: CanvasPage {
         var bar = y + row.height + 14
         if let body, body.height > 0 {
             let dy = y + row.height + 7
-            draw(body.ink, pen, dy: dy)
+            draw(body.ink, pen, dy: dy, id: "body.lead")
             pen.hit("body.lead", CGRect(x: 14, y: dy, width: width - 28, height: body.height), role: .staticText, label: body.ink.plain, isInteractive: false)
             register(body.ink, prefix: "lead", dy: dy, pen)
             bar += 7 + body.height
@@ -472,6 +480,11 @@ final class ThreadScreen: CanvasPage {
     }
 
     private var links: [String: URL] = [:]
+    private var shifts: [String: [Int: CGFloat]] = [:]
+
+    func scrollCode(_ block: CodeBlock, to offset: CGFloat) { shifts[block.id, default: [:]][block.index] = offset }
+
+    private func shifts(_ id: String, _ ink: Ink) -> [CGFloat] { ink.codes.indices.map { shifts[id]?[$0] ?? 0 } }
 
     private func register(_ ink: Ink, prefix: String, dy: CGFloat, _ pen: Pen) {
         for link in ink.links where link.rect.maxY + dy > -pen.margin && link.rect.minY + dy < pen.ctx.viewportPt.height + pen.margin {
@@ -522,7 +535,7 @@ final class ThreadScreen: CanvasPage {
         }
         guard part != .heading, !collapsed[i] || fold?.row == i else { return }
         let bodyTop = top + row.headingHeight + CommentLayout.gap
-        draw(row.body, pen, dy: bodyTop)
+        draw(row.body, pen, dy: bodyTop, id: "body.\(i)")
         pen.hit("comment.\(i)", CGRect(x: row.rowX, y: bodyTop, width: width - row.rowX, height: row.height(collapsed: false) - row.headingHeight - CommentLayout.gap),
                 z: -1, isInteractive: false)
         pen.hit("body.\(i)", CGRect(x: row.contentX, y: bodyTop, width: row.right - row.contentX, height: row.bodyHeight),
@@ -557,12 +570,12 @@ final class ThreadScreen: CanvasPage {
         let width = width
         if id == "body.lead" {
             guard let body, body.height > 0 else { return nil }
-            return Selectable(frame: CGRect(x: 0, y: safeArea.top + HomeScreen.headerHeight + lead.height + 7, width: width, height: body.height), lines: body.ink.lines,
+            return Selectable(frame: CGRect(x: 0, y: safeArea.top + HomeScreen.headerHeight + lead.height + 7, width: width, height: body.height), ink: body.ink, shifts: shifts(id, body.ink),
                               text: { ThreadLayout.text(body.markdown, story: true, x: 14, width: width - 28, zoom: body.zoom) })
         }
         guard let i = Int(id.dropFirst(5)), i < rows.count, rows[i].live, !collapsed[i], let k = index(of: i) else { return nil }
         let row = rows[i], y = safeArea.top + tops[k] + gap(i) + row.headingHeight + CommentLayout.gap
-        return Selectable(frame: CGRect(x: 0, y: y, width: width, height: row.bodyHeight), lines: row.body.lines,
+        return Selectable(frame: CGRect(x: 0, y: y, width: width, height: row.bodyHeight), ink: row.body, shifts: shifts(id, row.body),
                           text: { ThreadLayout.text(row.comment.markdown, story: false, x: row.contentX, width: row.right - row.contentX, zoom: row.zoom) })
     }
 

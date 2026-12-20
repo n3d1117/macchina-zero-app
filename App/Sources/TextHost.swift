@@ -12,6 +12,7 @@ nonisolated struct BodyText {
         let rect: CGRect
         nonisolated let range: NSRange
         let pieces: [Piece]
+        var code: (index: Int, rect: CGRect)?
 
         func x(at index: Int) -> CGFloat {
             let index = min(max(index, range.location), NSMaxRange(range))
@@ -66,6 +67,13 @@ final class TextHost: UIView, UITextInput {
     }
 
     private(set) var id: String?
+    var shifts: [CGFloat] = [] {
+        didSet {
+            guard hasSelection, shifts != oldValue else { return }
+            inputDelegate?.selectionWillChange(self)
+            inputDelegate?.selectionDidChange(self)
+        }
+    }
     private var load: () -> BodyText = { BodyText(string: "", lines: []) }
     private var loaded: BodyText?
     private var text: BodyText {
@@ -152,6 +160,8 @@ final class TextHost: UIView, UITextInput {
     func baseWritingDirection(for position: UITextPosition, in direction: UITextStorageDirection) -> NSWritingDirection { .natural }
     func setBaseWritingDirection(_ writingDirection: NSWritingDirection, for range: UITextRange) {}
 
+    private func shift(_ line: BodyText.Line) -> CGFloat { line.code.flatMap { shifts.indices.contains($0.index) ? shifts[$0.index] : nil } ?? 0 }
+
     private func index(_ position: UITextPosition) -> Int { (position as? Position)?.index ?? 0 }
 
     func text(in range: UITextRange) -> String? {
@@ -209,7 +219,9 @@ final class TextHost: UIView, UITextInput {
     func caretRect(for position: UITextPosition) -> CGRect {
         guard !text.lines.isEmpty else { return .zero }
         let line = text.lines[row(index(position))]
-        return CGRect(x: line.x(at: index(position)) - 1, y: line.rect.minY, width: 2, height: line.rect.height)
+        var x = line.x(at: index(position)) - shift(line)
+        if let box = line.code?.rect { x = min(max(x, box.minX), box.maxX) }
+        return CGRect(x: x - 1, y: line.rect.minY, width: 2, height: line.rect.height)
     }
 
     private func rects(_ range: NSRange) -> [CGRect] {
@@ -217,7 +229,10 @@ final class TextHost: UIView, UITextInput {
             let part = NSIntersectionRange(line.range, range)
             guard part.length > 0 else { return nil }
             let a = line.x(at: part.location), b = line.x(at: NSMaxRange(part))
-            return CGRect(x: min(a, b), y: line.rect.minY, width: abs(b - a), height: line.rect.height)
+            let rect = CGRect(x: min(a, b) - shift(line), y: line.rect.minY, width: abs(b - a), height: line.rect.height)
+            guard let box = line.code?.rect else { return rect }
+            let shown = rect.intersection(box)
+            return shown.isEmpty ? nil : shown
         }
     }
 
@@ -230,7 +245,7 @@ final class TextHost: UIView, UITextInput {
 
     func closestPosition(to point: CGPoint) -> UITextPosition? {
         guard let line = text.lines.last(where: { $0.rect.minY <= point.y }) ?? text.lines.first else { return beginningOfDocument }
-        let at = line.index(at: point.x)
+        let at = line.index(at: point.x + shift(line))
         guard at > 0, at < text.string.length else { return Position(at) }
         let character = text.string.rangeOfComposedCharacterSequence(at: at)
         return Position(character.location)

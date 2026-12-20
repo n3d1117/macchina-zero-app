@@ -28,7 +28,7 @@ final class Navigation: UINavigationController, UIGestureRecognizerDelegate {
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard viewControllers.count > 1, transitionCoordinator == nil else { return false }
         guard gestureRecognizer === interactiveContentPopGestureRecognizer, let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
-        if (topViewController as? CanvasViewController)?.isSelecting == true { return false }
+        if let page = topViewController as? CanvasViewController, page.isSelecting || page.scrollView.code.claims(pan) { return false }
         let velocity = pan.velocity(in: view)
         return velocity.x > abs(velocity.y)
     }

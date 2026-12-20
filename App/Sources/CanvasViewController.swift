@@ -9,20 +9,28 @@ protocol CanvasPage: ZeroKitIOSPageController {
     func menu(for id: String) -> Menu?
     func browsed(_ id: String)
     func selectable(_ id: String) -> Selectable?
+    func scrollCode(_ block: CodeBlock, to offset: CGFloat)
 }
 
 extension CanvasPage {
     func browsed(_ id: String) {}
     func selectable(_ id: String) -> Selectable? { nil }
+    func scrollCode(_ block: CodeBlock, to offset: CGFloat) {}
 }
 
 struct Selectable {
     let frame: CGRect
-    let lines: [CGRect]
+    let ink: Ink
+    let shifts: [CGFloat]
     let text: () -> BodyText
 
     func contains(_ point: CGPoint) -> Bool {
-        lines.contains { $0.insetBy(dx: -8, dy: 0).offsetBy(dx: frame.minX, dy: frame.minY).contains(point) }
+        var point = CGPoint(x: point.x - frame.minX, y: point.y - frame.minY), lines = ink.lines[...]
+        if let n = ink.codes.firstIndex(where: { $0.rect.contains(point) }) {
+            point.x += shifts[n]
+            lines = ink.lines[ink.codes[n].lines]
+        }
+        return lines.contains { $0.insetBy(dx: -8, dy: 0).contains(point) }
     }
 }
 
@@ -38,6 +46,12 @@ struct Menu {
 
 final class CanvasScrollView: UIScrollView {
     var target: (CGPoint) -> UIView? = { _ in nil }
+    let code = CodeScroll()
+
+    override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        if gestureRecognizer === panGestureRecognizer, code.claims(panGestureRecognizer) { return false }
+        return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
 
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard let hit = super.hitTest(point, with: event) else { return nil }
@@ -97,6 +111,10 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         scrollView.addInteraction(UIContextMenuInteraction(delegate: self))
         scrollView.target = { [weak self] in self?.textTarget(at: $0) }
         scrollView.addSubview(textHost)
+        scrollView.addSubview(scrollView.code)
+        scrollView.addGestureRecognizer(scrollView.code.panGestureRecognizer)
+        scrollView.code.find = { [weak self] in self?.code(at: $0) }
+        scrollView.code.moved = { [weak self] in self?.codeMoved($0, to: $1) }
         view.addSubview(scrollView)
         canvas.onAccessibilityScroll = { [weak self] in self?.scroll($0) ?? false }
         canvas.onAccessibilityFocus = { [weak self] in self?.reveal($0) }
@@ -116,7 +134,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     // MARK: Touch
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        touchedWhileGliding = scrollView.isDecelerating
+        touchedWhileGliding = scrollView.isDecelerating || scrollView.code.isDecelerating || scrollView.code.stopped == touch.timestamp
         touchedWhileSelecting = textHost.hasSelection
         return true
     }
@@ -166,11 +184,32 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
               let region = region(scrollView.convert(point, to: canvas)), !region.isInteractive,
               let body = page?.selectable(region.id), body.contains(point) else { return nil }
         if textHost.id != region.id { textHost.show(region.id, body.text) }
+        textHost.shifts = body.shifts
         textHost.frame = body.frame
         return textHost
     }
 
+    private func code(_ id: String, _ matches: (Int, CGRect) -> Bool) -> CodeBlock? {
+        guard let body = page?.selectable(id) else { return nil }
+        for (n, code) in body.ink.codes.enumerated() {
+            let frame = code.rect.offsetBy(dx: body.frame.minX, dy: body.frame.minY)
+            if matches(n, frame) { return CodeBlock(id: id, index: n, frame: frame, width: code.width, offset: body.shifts[n]) }
+        }
+        return nil
+    }
+
+    private func code(at point: CGPoint) -> CodeBlock? {
+        region(scrollView.convert(point, to: canvas)).flatMap { code($0.id) { $1.contains(point) } }
+    }
+
+    private func codeMoved(_ block: CodeBlock, to offset: CGFloat) {
+        page?.scrollCode(block, to: offset)
+        if textHost.id == block.id, let shifts = page?.selectable(block.id)?.shifts { textHost.shifts = shifts }
+        canvas.requestRender()
+    }
+
     func layoutChanged() {
+        if let block = scrollView.code.block { scrollView.code.follow(code(block.id) { n, _ in n == block.index }) }
         guard let id = textHost.id else { return }
         if let frame = page?.selectable(id)?.frame, frame.size == textHost.frame.size {
             if frame != textHost.frame { textHost.frame = frame }

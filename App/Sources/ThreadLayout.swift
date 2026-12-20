@@ -26,6 +26,14 @@ nonisolated struct Ink {
         var round = false
     }
 
+    /// A block wider than its box. The ranges index `texts` and `lines`.
+    struct Code {
+        let rect: CGRect
+        let width: CGFloat
+        let texts, lines: Range<Int>
+    }
+
+    var codes: [Code] = []
     var texts: [StoryRow.Text] = []
     var boxes: [Box] = []
     var links: [(rect: CGRect, url: URL, id: Int, label: String)] = []
@@ -73,13 +81,18 @@ nonisolated struct Flow {
                 self.list(list, x: x, width: width, level: 0)
             case .code(let code):
                 y += max(0, 7 - margin)
-                let top = y
+                let top = y, texts = ink.texts.count, spans = ink.lines.count, recorded = lines.count
                 y += 9
                 for source in code.replacingOccurrences(of: "\t", with: "    ").split(separator: "\n", omittingEmptySubsequences: false) {
-                    line(source.isEmpty ? [] : [Markdown.Span(text: String(source))], x: x + 12, width: width - 24, role: .mono, size: 14, leading: 21)
+                    line(source.isEmpty ? [] : [Markdown.Span(text: String(source))], x: x + 12, width: .greatestFiniteMagnitude, role: .mono, size: 14, leading: 21)
                 }
                 y += 9
-                ink.boxes.append(Ink.Box(rect: CGRect(x: x, y: top, width: width, height: y - top), fill: .tint))
+                let rect = CGRect(x: x, y: top, width: width, height: y - top), reach = (ink.lines[spans...].map(\.maxX).max() ?? x) + 12 - x
+                if reach > width {
+                    for n in recorded..<lines.count { lines[n].code = (ink.codes.count, rect) }
+                    ink.codes.append(Ink.Code(rect: rect, width: reach, texts: texts..<ink.texts.count, lines: spans..<ink.lines.count))
+                }
+                ink.boxes.append(Ink.Box(rect: rect, fill: .tint))
                 y += 7
                 margin = 7
                 continue
