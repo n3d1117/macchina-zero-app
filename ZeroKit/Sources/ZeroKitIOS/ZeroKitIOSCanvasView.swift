@@ -94,6 +94,8 @@ public final class ZeroKitIOSCanvasView: UIView, UIGestureRecognizerDelegate {
         }
     }
     public var followSystemAppearance: Bool = true
+    /// Skips frames nothing asked for. For canvases that share the screen with a scrolling one.
+    public var rendersOnChangeOnly = false
     public private(set) var lastScene: RenderScene?
     public private(set) var lastMetrics: PerfMetrics = PerfMetrics()
 
@@ -256,6 +258,10 @@ public final class ZeroKitIOSCanvasView: UIView, UIGestureRecognizerDelegate {
 
         compositor.atlas.beginFrame()
         let animating = controller?.step(dt: dt, viewportPt: bounds.size, safeArea: safeAreaInsets, now: time) ?? false
+        if rendersOnChangeOnly, !isDirty, !animating {
+            updateLink?.requiresContinuousUpdates = false
+            return
+        }
         if isDirty || animating || lastScene?.isAnimating == true {
             lastActivityTime = CACurrentMediaTime()
             updateLink?.requiresContinuousUpdates = true

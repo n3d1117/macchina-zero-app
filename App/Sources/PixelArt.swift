@@ -33,7 +33,7 @@ nonisolated enum PixelArt {
         draw(width: size, height: size, scale: scale) { c in
             c.addEllipse(in: CGRect(x: 0, y: 0, width: size, height: size))
             c.clip()
-            art("deleted", in: CGRect(x: 0, y: 0, width: size, height: size), units: CGSize(width: 14, height: 14), c)
+            art(resource("deleted"), in: CGRect(x: 0, y: 0, width: size, height: size), units: CGSize(width: 14, height: 14), c)
         }
     }
 
@@ -46,25 +46,66 @@ nonisolated enum PixelArt {
         }
     }
 
-    static func masthead(width: CGFloat, scale: CGFloat) -> CGImage? {
-        draw(width: width, height: 74, scale: scale) { c in
-            art("sky", in: CGRect(x: 0.65 * (width - 740), y: 0, width: 740, height: 74), units: CGSize(width: 520, height: 52), c)
+    // MARK: Masthead, in points from the banner's top left
+
+    static func sunset(width: CGFloat, scale: CGFloat) -> (rect: CGRect, image: CGImage?) {
+        banner(CGRect(x: 0, y: 0, width: width, height: 74), scale) { c in
+            art(resource("sky"), in: CGRect(x: 0.65 * (width - 740), y: 0, width: 740, height: 74), units: CGSize(width: 520, height: 52), c)
             let stops = [color(0x372f81), color(0x372f81, 0.87), color(0x372f81, 0)] as CFArray
             c.drawLinearGradient(CGGradient(colorsSpace: srgb, colors: stops, locations: [0.15, 0.42, 0.73])!,
                                  start: .zero, end: CGPoint(x: width, y: 0), options: .drawsBeforeStartLocation)
-            art("computer", in: CGRect(x: 13, y: 19.75, width: 39, height: 34.5), units: CGSize(width: 26, height: 23), c)
-            c.setShadow(offset: CGSize(width: scale, height: -scale), blur: 0, color: color(0x231f52))
-            c.beginTransparencyLayer(auxiliaryInfo: nil)
-            art("logo", in: CGRect(x: 62, y: 22, width: 172, height: 18), units: CGSize(width: 86, height: 9), c)
-            UIGraphicsPushContext(c)
-            let font = UIFont.monospacedSystemFont(ofSize: 10, weight: .regular)
-            let tagline = NSAttributedString(string: "News & discussion from Italy", attributes: [.font: font, .foregroundColor: UIColor(cgColor: color(0xe3ddfa))])
-            tagline.draw(at: CGPoint(x: 62, y: 47 - font.lineHeight / 2))
-            UIGraphicsPopContext()
-            c.setFillColor(color(0x92ecc4))
-            c.fill(CGRect(x: 66 + tagline.size().width, y: 44, width: 5, height: 8))
-            c.endTransparencyLayer()
         }
+    }
+
+    static func computer(hat: String?, scale: CGFloat) -> (rect: CGRect, image: CGImage?) {
+        banner(CGRect(x: 10, y: 4, width: 44, height: 52), scale) { c in
+            art(resource("computer"), in: CGRect(x: 13, y: 19.75, width: 39, height: 34.5), units: CGSize(width: 26, height: 23), c)
+            if let hat { art(hat, in: CGRect(x: 12, y: 5.84, width: 36, height: 20.16), units: CGSize(width: 25, height: 14), c) }
+        }
+    }
+
+    static func logo(scale: CGFloat) -> (rect: CGRect, image: CGImage?) {
+        banner(CGRect(x: 62, y: 22, width: 174, height: 20), scale) { c in
+            shadowed(c, scale) { art(resource("logo"), in: CGRect(x: 62, y: 22, width: 172, height: 18), units: CGSize(width: 86, height: 9), c) }
+        }
+    }
+
+    static func tagline(scale: CGFloat) -> (rect: CGRect, image: CGImage?) {
+        banner(CGRect(x: 62, y: 38, width: cursor.maxX - 60, height: 18), scale) { c in
+            shadowed(c, scale) {
+                UIGraphicsPushContext(c)
+                slogan.draw(at: CGPoint(x: 62, y: 47 - sloganFont.lineHeight / 2))
+                UIGraphicsPopContext()
+                c.setFillColor(color(0x92ecc4))
+                c.fill(cursor)
+            }
+        }
+    }
+
+    static var cursor: CGRect { CGRect(x: 66 + slogan.size().width, y: 44, width: 5, height: 8) }
+
+    private static var sloganFont: UIFont { .monospacedSystemFont(ofSize: 10, weight: .regular) }
+    private static var slogan: NSAttributedString {
+        NSAttributedString(string: "News & discussion from Italy", attributes: [.font: sloganFont, .foregroundColor: UIColor(cgColor: color(0xe3ddfa))])
+    }
+
+    private static func banner(_ rect: CGRect, _ scale: CGFloat, _ body: (CGContext) -> Void) -> (rect: CGRect, image: CGImage?) {
+        let rect = CGRect(x: rect.minX, y: rect.minY, width: rect.width.rounded(.up), height: rect.height)
+        return (rect, draw(width: rect.width, height: rect.height, scale: scale) { c in
+            c.translateBy(x: -rect.minX, y: -rect.minY)
+            body(c)
+        })
+    }
+
+    private static func shadowed(_ c: CGContext, _ scale: CGFloat, _ body: () -> Void) {
+        c.setShadow(offset: CGSize(width: scale, height: -scale), blur: 0, color: color(0x231f52))
+        c.beginTransparencyLayer(auxiliaryInfo: nil)
+        body()
+        c.endTransparencyLayer()
+    }
+
+    private static func resource(_ name: String) -> String {
+        Bundle.main.url(forResource: name, withExtension: "svg").flatMap { try? String(contentsOf: $0, encoding: .utf8) } ?? ""
     }
 
     private static let srgb = CGColorSpace(name: CGColorSpace.sRGB)!
@@ -83,8 +124,7 @@ nonisolated enum PixelArt {
         return c.makeImage()
     }
 
-    private static func art(_ name: String, in rect: CGRect, units: CGSize, _ c: CGContext) {
-        guard let url = Bundle.main.url(forResource: name, withExtension: "svg"), let svg = try? String(contentsOf: url, encoding: .utf8) else { return }
+    private static func art(_ svg: String, in rect: CGRect, units: CGSize, _ c: CGContext) {
         c.saveGState()
         c.translateBy(x: rect.minX, y: rect.minY)
         c.scaleBy(x: rect.width / units.width, y: rect.height / units.height)

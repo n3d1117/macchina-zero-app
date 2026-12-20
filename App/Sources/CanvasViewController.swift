@@ -92,6 +92,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     private var opening: Task<Void, Never>?
 
     var page: (any CanvasPage)? { canvas.controller as? any CanvasPage }
+    var subtitle: String? { nil }
     var isSelecting: Bool { textHost.hasSelection }
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
@@ -127,7 +128,10 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         scrollView.verticalScrollIndicatorInsets = view.safeAreaInsets
     }
 
-    func scrollViewDidScroll(_ scrollView: UIScrollView) { canvas.requestRender() }
+    func scrollViewDidScroll(_ scrollView: UIScrollView) {
+        canvas.requestRender()
+        (navigationController as? Navigation)?.masthead.update()
+    }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { canvas.pressedID = nil }
 

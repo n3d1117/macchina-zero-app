@@ -6,6 +6,7 @@ final class ThreadViewController: CanvasViewController {
     private let story: Story
     private let comment: Int?
     private var screen: ThreadScreen?
+    override var subtitle: String? { story.author.name }
     private var producer: Task<Void, Never>?
     private var consumer: Task<Void, Never>?
     private var refitting: Task<Void, Never>?
@@ -14,6 +15,7 @@ final class ThreadViewController: CanvasViewController {
         self.story = story
         self.comment = comment
         super.init(nibName: nil, bundle: nil)
+        title = story.title
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -43,7 +45,6 @@ final class ThreadViewController: CanvasViewController {
         let screen = ThreadScreen(story: story, atlas: canvas.renderContext.atlas, scale: traitCollection.displayScale, zoom: Zoom(traitCollection), width: view.bounds.width, scrollView: scrollView)
         screen.perform = { [weak self] action in
             switch action {
-            case .back: self?.navigationController?.popViewController(animated: true)
             case .open(let url): self?.open(url)
             }
         }

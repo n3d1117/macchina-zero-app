@@ -5,7 +5,6 @@ import ZeroKitIOS
 
 final class ThreadScreen: CanvasPage {
     enum Action {
-        case back
         case open(URL)
     }
 
@@ -171,7 +170,7 @@ final class ThreadScreen: CanvasPage {
     // MARK: Geometry
 
     private var barTop: CGFloat {
-        let top = HomeScreen.headerHeight + lead.height
+        let top = lead.height
         return top + (body.map { $0.height > 0 ? 7 + $0.height : 0 } ?? 0) + 14
     }
 
@@ -355,18 +354,13 @@ final class ThreadScreen: CanvasPage {
 
     func buildScene(ctx: RenderContext, viewportPt: CGSize, safeArea: UIEdgeInsets, scale: Float, isLightMode: Bool, activeTouchPt: CGPoint?, pressedID: String?) {
         draw(ctx, viewportPt, top: safeArea.top - scrollView.contentOffset.y, isLightMode: isLightMode, pressedID: pressedID)
-        ctx.addRect(CGRect(x: 0, y: 0, width: viewportPt.width, height: safeArea.top), fill: Theme.sky, layer: .overlay)
+        Masthead.edge(ctx, safeArea: safeArea, offset: scrollView.contentOffset.y, tint: ctx.clearColor)
     }
 
     func draw(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?) {
         var pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark, pressed: pressedID)
         let width = viewportPt.width
         ctx.clearColor = pen.theme.paper
-        if top > 0 { pen.fill(CGRect(x: 0, y: 0, width: width, height: top), Theme.sky) }
-        if top + HomeScreen.headerHeight > 0 {
-            pen.header(width: width, y: top, masthead: HomeScreen.masthead, selected: nil, back: true)
-            pen.hit("back", CGRect(x: 0, y: top + 74, width: 54, height: 39), label: "Back", radius: 0, tint: Theme.nightText)
-        }
         drawLead(pen, width, top)
 
         let shift = fold.map { $0.height * $0.openness } ?? 0
@@ -442,7 +436,7 @@ final class ThreadScreen: CanvasPage {
 
     private func drawLead(_ pen: Pen, _ width: CGFloat, _ top: CGFloat) {
         guard commentsTop + top > -pen.margin else { return }
-        let theme = pen.theme, y = HomeScreen.headerHeight + top, row = lead
+        let theme = pen.theme, y = top, row = lead
         let zoom = row.zoom, left = row.left
         pen.votes(row.score, zoom, x: zoom.icon(21), top: y + zoom.icon(32), step: 24)
         let actions = y + (row.footer ?? 20 + zoom(17) * 1.35 / 2)
@@ -570,7 +564,7 @@ final class ThreadScreen: CanvasPage {
         let width = width
         if id == "body.lead" {
             guard let body, body.height > 0 else { return nil }
-            return Selectable(frame: CGRect(x: 0, y: safeArea.top + HomeScreen.headerHeight + lead.height + 7, width: width, height: body.height), ink: body.ink, shifts: shifts(id, body.ink),
+            return Selectable(frame: CGRect(x: 0, y: safeArea.top + lead.height + 7, width: width, height: body.height), ink: body.ink, shifts: shifts(id, body.ink),
                               text: { ThreadLayout.text(body.markdown, story: true, x: 14, width: width - 28, zoom: body.zoom) })
         }
         guard let i = Int(id.dropFirst(5)), i < rows.count, rows[i].live, !collapsed[i], let k = index(of: i) else { return nil }
@@ -584,7 +578,6 @@ final class ThreadScreen: CanvasPage {
     func handleTap(id: String, pointPt: CGPoint) {
         let parts = id.split(separator: ".")
         switch parts.first {
-        case "back": perform(.back)
         case "retry": reload()
         case "fold", "comment", "body":
             if let i = parts.last.flatMap({ Int($0) }), i < rows.count {

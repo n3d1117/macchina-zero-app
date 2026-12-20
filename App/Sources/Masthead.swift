@@ -1,0 +1,254 @@
+import Metal
+import MZCore
+import UIKit
+import ZeroKitCore
+import ZeroKitIOS
+
+/// The banner pinned above every page. It shrinks as the page scrolls and gains a back arrow below the first page.
+final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteractionDelegate {
+    static let height: CGFloat = 74
+    private static let shrink: CGFloat = 30
+    private static let recheck: TimeInterval = 6 * 3600
+
+    static func collapse(_ offset: CGFloat) -> CGFloat { min(1, max(0, offset / 60)) }
+
+    static func edge(_ ctx: RenderContext, safeArea: UIEdgeInsets, offset: CGFloat, tint: Color) {
+        let bar = Float(safeArea.top - shrink * collapse(offset))
+        ctx.setScrollEdgePocket(barHeightPt: (bar + 6) / 0.72, pocketExtentPt: bar + 40, intensity: Float(min(1, max(0, offset / 30))),
+                                maskSigmaPt: 11, tintColor: Color(tint.x, tint.y, tint.z, 0.4))
+    }
+
+    let canvas = try! ZeroKitIOSCanvasView { name, size, _, scale in
+        MainActor.assumeIsolated { Sprites.rasterize(name, size, scale) }
+    }
+    private unowned let navigation: UINavigationController
+    private var state = State()
+    private var inset: CGFloat = 0
+    private var width: CGFloat = 0
+    private var isLeaving = false
+    private var showsHistory = false
+    private var transition: (upper: CanvasViewController, under: CanvasViewController)?
+
+    private struct State: Equatable {
+        var collapse: CGFloat = 0
+        var depth: CGFloat = 0
+        var leaving: CGFloat = 0
+    }
+
+    private struct Sprite {
+        let rect: CGRect
+        let texture: any MTLTexture
+    }
+    private var sky: Sprite?
+    private var skyColor = Theme.sky
+    private var computer, logo, tagline: Sprite?
+    private var frame: LiveSky.Frame?
+    private var refreshing: Task<Void, Never>?
+    private var checked = Date.distantPast
+
+    init(_ navigation: UINavigationController) {
+        self.navigation = navigation
+        super.init()
+        canvas.controller = self
+        canvas.rendersOnChangeOnly = true
+        canvas.addInteraction(UIContextMenuInteraction(delegate: self))
+        canvas.accessibilityActions = { [weak self] id in
+            guard let self, id == "back", history.count > 1 else { return [] }
+            return history.map { page in UIAccessibilityCustomAction(name: page.title ?? "") { [weak self] _ in self?.pop(to: page) ?? false } }
+        }
+    }
+
+    func layout(width: CGFloat, inset: CGFloat) {
+        guard width > 0, width != self.width || inset != self.inset else { return }
+        self.inset = inset
+        canvas.bounds.size = CGSize(width: width, height: inset + Self.height)
+        place()
+        guard width != self.width else { return canvas.requestRender() }
+        self.width = width
+        let scale = canvas.traitCollection.displayScale
+        logo = sprite(PixelArt.logo(scale: scale))
+        tagline = sprite(PixelArt.tagline(scale: scale))
+        if let frame = LiveSky.cached() {
+            show(frame)
+        } else {
+            sky = sprite(PixelArt.sunset(width: width, scale: scale))
+            computer = sprite(PixelArt.computer(hat: nil, scale: scale))
+        }
+        canvas.requestRender()
+        refresh()
+    }
+
+    // MARK: Art
+
+    func refresh(_ html: Data? = nil) {
+        guard width > 0 else { return }
+        if html != nil { checked = .now }
+        let previous = refreshing, width = width, wordmark = PixelArt.cursor
+        refreshing = Task {
+            await previous?.value
+            if let frame = await LiveSky.draw(html: html, width: width, height: Self.height, wordmark: wordmark), frame != self.frame { show(frame) }
+        }
+    }
+
+    func returned() {
+        refresh()
+        guard checked.timeIntervalSinceNow < -Self.recheck else { return }
+        checked = .now
+        Task {
+            if let html = try? await MZClient().load("/") { refresh(html) } else { checked = .distantPast }
+        }
+    }
+
+    private func show(_ frame: LiveSky.Frame) {
+        if computer == nil || frame.hat != self.frame?.hat { computer = sprite(PixelArt.computer(hat: frame.hat, scale: canvas.traitCollection.displayScale)) }
+        self.frame = frame
+        sky = texture(frame.pixels, width: frame.width, height: frame.height, bytesPerRow: frame.width * 4)
+            .map { Sprite(rect: CGRect(x: 0, y: 0, width: width, height: Self.height), texture: $0) }
+        skyColor = Self.backdrop(frame)
+        canvas.requestRender()
+    }
+
+    /// Stars dot the top row, so its most common color is the sky.
+    private static func backdrop(_ frame: LiveSky.Frame) -> Color {
+        var counts: [UInt32: Int] = [:]
+        for x in 0..<frame.width {
+            counts[frame.pixels[x * 4..<x * 4 + 3].reduce(0) { $0 << 8 | UInt32($1) }, default: 0] += 1
+        }
+        return Color(counts.max { $0.value < $1.value }!.key)
+    }
+
+    private func sprite(_ art: (rect: CGRect, image: CGImage?)) -> Sprite? {
+        guard let image = art.image, let data = image.dataProvider?.data as Data? else { return nil }
+        return texture(data, width: image.width, height: image.height, bytesPerRow: image.bytesPerRow).map { Sprite(rect: art.rect, texture: $0) }
+    }
+
+    private func texture(_ data: Data, width: Int, height: Int, bytesPerRow: Int) -> (any MTLTexture)? {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: width, height: height, mipmapped: false)
+        let texture = canvas.compositor.device.makeTexture(descriptor: descriptor)
+        data.withUnsafeBytes { texture?.replace(region: MTLRegionMake2D(0, 0, width, height), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: bytesPerRow) }
+        return texture
+    }
+
+    // MARK: Motion
+
+    func update() {
+        if navigation.transitionCoordinator != nil || measure() != state { canvas.requestRender() }
+    }
+
+    private func measure() -> State {
+        guard let coordinator = navigation.transitionCoordinator else {
+            transition = nil
+            isLeaving = false
+            return navigation.topViewController.map(settled) ?? state
+        }
+        if transition == nil, let from = coordinator.viewController(forKey: .from) as? CanvasViewController,
+           let to = coordinator.viewController(forKey: .to) as? CanvasViewController {
+            transition = navigation.viewControllers.contains(from) ? (to, from) : (from, to)
+        }
+        guard let transition, let root = navigation.view.layer.presentation(),
+              let layer = transition.upper.viewIfLoaded?.layer.presentation() else { return state }
+        let shown = 1 - min(1, max(0, layer.convert(CGPoint.zero, to: root).x / width))
+        let upper = settled(transition.upper, depth: 1), under = settled(transition.under, depth: depth(transition.under))
+        return State(collapse: under.collapse + (upper.collapse - under.collapse) * shown, depth: under.depth + (upper.depth - under.depth) * shown,
+                     leaving: isLeaving ? shown : 0)
+    }
+
+    private func settled(_ page: UIViewController) -> State { settled(page, depth: depth(page)) }
+
+    private func depth(_ page: UIViewController) -> CGFloat { page === navigation.viewControllers.first ? 0 : 1 }
+
+    private func settled(_ page: UIViewController, depth: CGFloat) -> State {
+        State(collapse: (page as? CanvasViewController).map { Self.collapse($0.scrollView.contentOffset.y) } ?? 0, depth: depth)
+    }
+
+    private func place() {
+        canvas.center = CGPoint(x: canvas.bounds.width / 2, y: canvas.bounds.height / 2 - Self.shrink * state.collapse)
+    }
+
+    func step(dt: Float, viewportPt: CGSize, safeArea: UIEdgeInsets, now: CFTimeInterval) -> Bool {
+        let new = measure(), changed = new != state
+        state = new
+        if changed { place() }
+        return changed || navigation.transitionCoordinator != nil
+    }
+
+    // MARK: Drawing
+
+    func buildScene(ctx: RenderContext, viewportPt: CGSize, safeArea: UIEdgeInsets, scale: Float, isLightMode: Bool, activeTouchPt: CGPoint?, pressedID: String?) {
+        var pen = Pen(ctx: ctx, theme: .dark, pressed: pressedID)
+        let collapse = state.collapse, top = inset + Self.shrink * collapse, shift = 36 * state.depth
+        ctx.clearColor = skyColor
+        if let sky { ctx.addIconSprite(sky.rect.offsetBy(dx: 0, dy: inset), texture: sky.texture, nearestSampling: true, layer: .baseChrome) }
+        if let computer {
+            let size = 1 - 0.2 * collapse, middle = CGPoint(x: 32.5 + shift, y: top + 37 - 20 * collapse)
+            let rect = CGRect(x: middle.x + (computer.rect.minX - 32.5) * size, y: middle.y + (computer.rect.minY - 37) * size,
+                              width: computer.rect.width * size, height: computer.rect.height * size)
+            ctx.addIconSprite(rect, texture: computer.texture, nearestSampling: collapse == 0, layer: .cardOverlays)
+        }
+        if let logo { ctx.addIconSprite(logo.rect.offsetBy(dx: shift, dy: top - 14 * collapse), texture: logo.texture, nearestSampling: true, layer: .cardOverlays) }
+        if let tagline {
+            ctx.addIconSprite(tagline.rect.offsetBy(dx: shift, dy: top - 15 * collapse), texture: tagline.texture, opacity: Float(max(0, 1 - 2 * collapse)),
+                              nearestSampling: true, layer: .cardOverlays)
+        }
+        pen.alpha = Float(state.depth)
+        let back = CGRect(x: 0, y: top, width: 48, height: viewportPt.height - top)
+        let press = pressedID == "back" ? 1 : state.leaving
+        if press > 0 { ctx.addRect(back, fill: Theme.nightText, opacity: 0.25 * Float(press), layer: .cardOverlays) }
+        if !showsHistory { pen.icon(.back, 20, at: CGPoint(x: 23, y: top + 37 - 20 * collapse), Theme.nightText) }
+        if state.depth == 1 { pen.hit("back", back, label: "Back", highlights: false) }
+        pen.alpha = 1
+        pen.hit("title", CGRect(x: 56, y: top, width: 220, height: viewportPt.height - top), role: .heading, label: "Macchina Zero", isInteractive: false)
+    }
+
+    func handleTap(id: String, pointPt: CGPoint) {
+        if id == "back", let page = history.first { _ = pop(to: page) }
+    }
+
+    // MARK: History
+
+    private var history: [UIViewController] { navigation.viewControllers.dropLast().reversed() }
+
+    private func pop(to page: UIViewController) -> Bool {
+        guard navigation.transitionCoordinator == nil, history.contains(page) else { return false }
+        navigation.popToViewController(page, animated: true)
+        isLeaving = true
+        state.leaving = 1
+        canvas.requestRender()
+        return true
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        guard canvas.lastScene?.hitTest(pointPt: location)?.id == "back", navigation.transitionCoordinator == nil else { return nil }
+        return UIContextMenuConfiguration(actionProvider: { [weak self] _ in
+            UIMenu(children: (self?.history ?? []).map { page in
+                UIAction(title: page.title ?? "", subtitle: (page as? CanvasViewController)?.subtitle) { [weak self, weak page] _ in if let page { _ = self?.pop(to: page) } }
+            })
+        })
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willDisplayMenuFor configuration: UIContextMenuConfiguration, animator: (any UIContextMenuInteractionAnimating)?) {
+        showsHistory = true
+        canvas.requestRender()
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, willEndFor configuration: UIContextMenuConfiguration, animator: (any UIContextMenuInteractionAnimating)?) {
+        let end = { [weak self] in
+            self?.showsHistory = false
+            self?.canvas.requestRender()
+        }
+        if let animator { animator.addCompletion(end) } else { end() }
+    }
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configuration: UIContextMenuConfiguration,
+                                highlightPreviewForItemWithIdentifier identifier: any NSCopying) -> UITargetedPreview? {
+        let scale = canvas.traitCollection.displayScale
+        guard let image = PixelArt.icon(Icon.back.rawValue, size: 20, scale: scale) else { return nil }
+        let arrow = UIImageView(image: UIImage(cgImage: image, scale: scale, orientation: .up).withRenderingMode(.alwaysTemplate))
+        arrow.tintColor = UIColor(red: CGFloat(Theme.nightText.x), green: CGFloat(Theme.nightText.y), blue: CGFloat(Theme.nightText.z), alpha: 1)
+        let parameters = UIPreviewParameters()
+        parameters.backgroundColor = .clear
+        parameters.shadowPath = UIBezierPath()
+        let middle = CGPoint(x: 23, y: inset + 37 + (Self.shrink - 20) * state.collapse)
+        return UITargetedPreview(view: arrow, parameters: parameters, target: UIPreviewTarget(container: canvas, center: middle))
+    }
+}

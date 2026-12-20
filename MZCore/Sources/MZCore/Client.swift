@@ -18,7 +18,12 @@ public struct MZClient: Sendable {
         session = URLSession(configuration: configuration)
     }
 
-    public func feed(_ path: String = "/") async throws -> FeedPage { try MZParser.feed(try await load(path)) }
+    public func feed(_ path: String = "/", html: @Sendable (Data) -> Void = { _ in }) async throws -> FeedPage {
+        let data = try await load(path)
+        html(data)
+        return try MZParser.feed(data)
+    }
+
     public func profile(_ path: String) async throws -> ProfilePage { try MZParser.profile(try await load(path)) }
     public func communities() async throws -> CommunitiesPage { try MZParser.communities(try await load("/communities")) }
 
@@ -47,7 +52,7 @@ public struct MZClient: Sendable {
         return URLRequest(url: url)
     }
 
-    func load(_ path: String) async throws -> Data {
+    public func load(_ path: String) async throws -> Data {
         let (data, response) = try await session.data(for: try request(path))
         if let status = (response as? HTTPURLResponse)?.statusCode, status != 200 { throw ClientError.status(status) }
         return data

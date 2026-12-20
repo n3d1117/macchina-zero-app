@@ -1,4 +1,3 @@
-import Metal
 import MZCore
 import UIKit
 import ZeroKitCore
@@ -17,11 +16,10 @@ enum Sprites {
 }
 
 final class HomeScreen: CanvasPage {
-    static let headerHeight: CGFloat = 153
+    static let headerHeight: CGFloat = 79
     private static let pagerHeight: CGFloat = 50
 
     var loadNext: (String) -> Void = { _ in }
-    var back: () -> Void = {}
     private let path: String
     private let scrollView: UIScrollView
     private var message: String?
@@ -33,7 +31,6 @@ final class HomeScreen: CanvasPage {
     private var known: Set<Int> = []
     private var next: String?
     private var visited: Set<String> = []
-    static var masthead: (any MTLTexture)?
     private let atlas: GlyphAtlas
     private let scale: Float
     var zoom: Zoom
@@ -176,7 +173,6 @@ final class HomeScreen: CanvasPage {
     }
 
     func handleTap(id: String, pointPt: CGPoint) {
-        if id == "back" { return back() }
         guard id.hasPrefix("story."), let i = Int(id.dropFirst(6)), i < rows.count else { return retry() }
         selected = rows[i].row.id
         reselect()
@@ -191,18 +187,16 @@ final class HomeScreen: CanvasPage {
 
     func buildScene(ctx: RenderContext, viewportPt: CGSize, safeArea: UIEdgeInsets, scale: Float, isLightMode: Bool, activeTouchPt: CGPoint?, pressedID: String?) {
         draw(ctx, viewportPt, top: safeArea.top - scrollView.contentOffset.y, isLightMode: isLightMode, pressedID: pressedID)
-        ctx.addRect(CGRect(x: 0, y: 0, width: viewportPt.width, height: safeArea.top), fill: Theme.sky, layer: .overlay)
+        let offset = scrollView.contentOffset.y, past = Float(min(1, max(0, (offset - Self.headerHeight) / 30)))
+        Masthead.edge(ctx, safeArea: safeArea, offset: offset, tint: Theme.night + (ctx.clearColor - Theme.night) * past)
     }
 
     func draw(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?) {
         let pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark, pressed: pressedID)
         let width = viewportPt.width
         ctx.clearColor = pen.theme.paper
-        if top > 0 { pen.fill(CGRect(x: 0, y: 0, width: width, height: top), Theme.sky) }
-        if top + Self.headerHeight > 0 {
-            pen.header(width: width, y: top, masthead: Self.masthead, selected: path == "/" ? 0 : path == "/new" ? 1 : nil, back: path != "/")
-            if path != "/" { pen.hit("back", CGRect(x: 0, y: top + 74, width: 54, height: 39), label: "Back", radius: 0, tint: Theme.nightText) }
-        }
+        if top > 0 { pen.fill(CGRect(x: 0, y: 0, width: width, height: top), Theme.night) }
+        if top + Self.headerHeight > 0 { pen.toolbar(width: width, y: top, selected: path == "/" ? 0 : path == "/new" ? 1 : nil) }
 
         for i in firstVisible(at: -top - pen.margin)..<rows.count {
             let (y, row) = rows[i]
@@ -271,20 +265,6 @@ final class HomeScreen: CanvasPage {
         pen.centered(row.comments, x: width - zoom.icon(63.5), middle: middle + zoom.icon(9), zoom.icon(12), theme.muted)
         pen.icon(.save, zoom.icon(16), at: CGPoint(x: width - zoom.icon(19), y: middle - zoom.icon(7)), theme.muted, opacity: 0.78)
     }
-
-    func loadMasthead(width: CGFloat, scale: CGFloat) async {
-        Self.masthead = await Self.texture(width: width, scale: scale, device: atlas.device)
-    }
-
-    @concurrent private static func texture(width: CGFloat, scale: CGFloat, device: any MTLDevice) async -> (any MTLTexture)? {
-        guard let image = PixelArt.masthead(width: width, scale: scale), let data = image.dataProvider?.data as Data? else { return nil }
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: image.width, height: image.height, mipmapped: false)
-        guard let texture = device.makeTexture(descriptor: descriptor) else { return nil }
-        data.withUnsafeBytes {
-            texture.replace(region: MTLRegionMake2D(0, 0, image.width, image.height), mipmapLevel: 0, withBytes: $0.baseAddress!, bytesPerRow: image.bytesPerRow)
-        }
-        return texture
-    }
 }
 
 struct Pen {
@@ -348,28 +328,25 @@ struct Pen {
 }
 
 extension Pen {
-    func header(width: CGFloat, y: CGFloat, masthead: (any MTLTexture)?, selected: Int?, back: Bool) {
+    func toolbar(width: CGFloat, y: CGFloat, selected: Int?) {
         let pen = self, atlas = ctx.atlas
-        if let masthead {
-            pen.ctx.addIconSprite(CGRect(x: 0, y: y, width: width, height: 74), texture: masthead, nearestSampling: true, layer: .baseChrome)
-        }
-        pen.fill(CGRect(x: 0, y: y + 74, width: width, height: 79), Theme.night)
-        pen.fill(CGRect(x: 0, y: y + 113, width: width, height: 1), Theme.nightLine)
+        pen.fill(CGRect(x: 0, y: y, width: width, height: 79), Theme.night)
+        pen.fill(CGRect(x: 0, y: y + 39, width: width, height: 1), Theme.nightLine)
 
-        pen.icon(back ? .back : .search, 18, at: CGPoint(x: 27, y: y + 93.5), Theme.nightText)
-        pen.fill(CGRect(x: 58, y: y + 83, width: 84.2, height: 25), Theme.sunShadow)
-        pen.fill(CGRect(x: 56, y: y + 81, width: 84.2, height: 25), Theme.sun)
-        pen.icon(.plus, 16, at: CGPoint(x: 69, y: y + 93.5), Theme.night)
-        pen.text("Submit", x: 84, middle: y + 93.5, .monoMedium, 13, Theme.night)
+        pen.icon(.search, 18, at: CGPoint(x: 27, y: y + 19.5), Theme.nightText)
+        pen.fill(CGRect(x: 58, y: y + 9, width: 84.2, height: 25), Theme.sunShadow)
+        pen.fill(CGRect(x: 56, y: y + 7, width: 84.2, height: 25), Theme.sun)
+        pen.icon(.plus, 16, at: CGPoint(x: 69, y: y + 19.5), Theme.night)
+        pen.text("Submit", x: 84, middle: y + 19.5, .monoMedium, 13, Theme.night)
         let login = atlas.measureWidth(text: "Log in", role: .monoMedium, sizePt: 13)
-        pen.text("Log in", x: width - 13 - login, middle: y + 93.5, .monoMedium, 13, Theme.nightText)
+        pen.text("Log in", x: width - 13 - login, middle: y + 19.5, .monoMedium, 13, Theme.nightText)
 
         var x: CGFloat = 13
         let gap = min(26, max(9, width / 4 - 71))
         for (i, tab) in ["Top", "New", "Comments", "Communities"].enumerated() {
             let w = atlas.measureWidth(text: tab, role: .monoMedium, sizePt: 13)
-            pen.text(tab, x: x, middle: y + 133.5, .monoMedium, 13, i == selected ? Theme.sun : Theme.nightText)
-            if i == selected { pen.fill(CGRect(x: x, y: y + 150, width: w, height: 3), Theme.sun) }
+            pen.text(tab, x: x, middle: y + 59.5, .monoMedium, 13, i == selected ? Theme.sun : Theme.nightText)
+            if i == selected { pen.fill(CGRect(x: x, y: y + 76, width: w, height: 3), Theme.sun) }
             x += w + gap
         }
     }

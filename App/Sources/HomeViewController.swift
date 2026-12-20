@@ -20,9 +20,9 @@ final class HomeViewController: CanvasViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         canvas.controller = screen
+        title = path == "/" ? "Top" : path == "/new" ? "New" : path.split(separator: "/").last.map(String.init)
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: HomeViewController, _) in self.refit() }
         screen.loadNext = { [weak self] path in self?.load(path) }
-        screen.back = { [weak self] in self?.navigationController?.popViewController(animated: true) }
         screen.open = { [weak self] story in self?.navigationController?.pushViewController(ThreadViewController(story: story), animated: true) }
     }
 
@@ -45,10 +45,6 @@ final class HomeViewController: CanvasViewController {
         super.viewIsAppearing(animated)
         guard !hasAppeared else { return }
         hasAppeared = true
-        Task {
-            await screen.loadMasthead(width: view.bounds.width, scale: traitCollection.displayScale)
-            canvas.requestRender()
-        }
         load(path)
     }
 
@@ -72,7 +68,9 @@ final class HomeViewController: CanvasViewController {
         let width = view.bounds.width, scale = traitCollection.displayScale
         loading = Task {
             do {
-                let page = try await client.feed(path)
+                let page = try await client.feed(path) { [weak self] html in
+                    if path == "/" { Task { @MainActor in (self?.navigationController as? Navigation)?.masthead.refresh(html) } }
+                }
                 let stories = page.items.compactMap { if case .story(let story) = $0 { story } else { nil } }
                 screen.append(await HomeScreen.layout(stories, width: width, scale: scale, zoom: screen.zoom), next: page.next)
                 refit()
