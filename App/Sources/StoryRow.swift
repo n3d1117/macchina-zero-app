@@ -1,0 +1,142 @@
+import CoreText
+import UIKit
+import MZCore
+import ZeroKitCore
+
+nonisolated enum Fonts {
+    static func font(_ role: FontRole, _ size: CGFloat) -> CTFont {
+        switch role {
+        case .mono: UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
+        case .monoMedium: UIFont.monospacedSystemFont(ofSize: size, weight: .semibold)
+        case .monoBold: UIFont.monospacedSystemFont(ofSize: size, weight: .bold)
+        case .medium: UIFont.systemFont(ofSize: size, weight: .medium)
+        case .semibold: UIFont.systemFont(ofSize: size, weight: .semibold)
+        default: UIFont.systemFont(ofSize: size)
+        }
+    }
+
+    static func width(_ string: String, _ role: FontRole, _ size: CGFloat) -> CGFloat {
+        let text = NSAttributedString(string: string, attributes: [.init(kCTFontAttributeName as String): font(role, size)])
+        return CTLineGetTypographicBounds(CTLineCreateWithAttributedString(text), nil, nil, nil)
+    }
+}
+
+nonisolated struct StoryRow {
+    enum Tone { case ink, muted, active, paper }
+
+    struct Text {
+        var string: String
+        var x, baseline: CGFloat
+        var role: FontRole
+        var size: CGFloat
+        var tone: Tone
+    }
+
+    static let left: CGFloat = 43
+    static let badgeWidth: CGFloat = 70.5
+    static let titleTracking: CGFloat = -0.012
+
+    let id: Int
+    let isPinned: Bool
+    let score, comments: String
+    let avatar: String?
+    var portrait: (source: Avatar, image: CGImage?)?
+    private(set) var texts: [Text] = []
+    private(set) var moderator: CGRect?
+    private(set) var avatarCenter = CGPoint.zero
+    private(set) var height: CGFloat = 0
+
+    init(_ story: Story, width: CGFloat, scale: CGFloat, now: Int) {
+        id = story.id
+        isPinned = story.isPinned
+        score = String(story.score)
+        comments = String(story.commentCount)
+        avatar = story.author.avatar.map { "avatar\($0.hashValue)" }
+        portrait = story.author.avatar.map { ($0, PixelArt.avatar($0, size: 30, scale: scale)) }
+        let room = width - 133
+        let bottom = title(story, room: room)
+        let end = meta(story, top: bottom + 5, room: room, now: now)
+        height = 21 + max(70, end - 10)
+    }
+
+    private mutating func title(_ story: Story, room: CGFloat) -> CGFloat {
+        let font = Fonts.font(.semibold, 15), small = Fonts.font(.regular, 11.5)
+        let kern = Self.titleTracking * 15
+        let string = NSMutableAttributedString(string: story.title, attributes: [.init(kCTFontAttributeName as String): font, .init(kCTKernAttributeName as String): kern])
+        let split = string.length
+        if let domain = story.domain {
+            string.append(NSAttributedString(string: " ", attributes: [.init(kCTFontAttributeName as String): font, .init(kCTKernAttributeName as String): 2]))
+            string.append(NSAttributedString(string: domain, attributes: [.init(kCTFontAttributeName as String): small]))
+        }
+        let typesetter = CTTypesetterCreateWithAttributedString(string)
+        var start = 0, top: CGFloat = 10, indent: CGFloat = isPinned ? Self.badgeWidth + 6.6 : 0
+        while start < string.length {
+            let count = max(1, CTTypesetterSuggestLineBreak(typesetter, start, Double(room - indent)))
+            let line = NSRange(location: start, length: count), baseline = top + 1.28 + CTFontGetAscent(font)
+            let heading = NSIntersectionRange(line, NSRange(location: 0, length: split))
+            if heading.length > 0 {
+                texts.append(Text(string: string.mutableString.substring(with: heading), x: Self.left + indent, baseline: baseline, role: .semibold, size: 15, tone: .ink))
+            }
+            let site = NSIntersectionRange(line, NSRange(location: split + 1, length: max(0, string.length - split - 1)))
+            if site.length > 0 {
+                let before = NSRange(location: start, length: site.location - start)
+                let offset = CTLineGetTypographicBounds(CTTypesetterCreateLine(typesetter, CFRange(location: before.location, length: before.length)), nil, nil, nil)
+                let x = before.length > 0 ? CGFloat(offset) : 0
+                texts.append(Text(string: string.mutableString.substring(with: site), x: Self.left + indent + x, baseline: baseline, role: .regular, size: 11.5, tone: .muted))
+            }
+            start += count
+            top += isPinned && indent > 0 ? 21.4 : 20.25
+            indent = 0
+        }
+        return top
+    }
+
+    private mutating func meta(_ story: Story, top: CGFloat, room: CGFloat, now: Int) -> CGFloat {
+        avatarCenter = CGPoint(x: Self.left + 15, y: top + 15)
+        var x = Self.left + 36, baseline = top + 19.25, bottom = top + 30
+
+        func fit(_ width: CGFloat) {
+            if x + width > Self.left + room, x > Self.left {
+                x = Self.left
+                baseline = bottom + 17.4
+                bottom += 21.2
+            }
+        }
+
+        func add(_ string: String, _ role: FontRole, _ size: CGFloat, _ tone: Tone) {
+            let width = Fonts.width(string, role, size)
+            fit(width)
+            texts.append(Text(string: string, x: x, baseline: baseline, role: role, size: size, tone: tone))
+            x += width + 5
+        }
+
+        add(story.author.name, .medium, 12, .muted)
+        if story.author.isModerator {
+            fit(28.8)
+            let badge = CGRect(x: x + 1, y: baseline - 11.75, width: 27.8, height: 15)
+            moderator = badge
+            texts.append(Text(string: "MOD", x: badge.minX + 4.4, baseline: badge.midY + 3.6, role: .monoBold, size: 10, tone: .paper))
+            x = badge.maxX + 5
+        }
+        add("·", .regular, 12, .muted)
+        add(Self.age(from: story.time, to: now), .regular, 12, .muted)
+        if let community = story.community {
+            add("·", .regular, 12, .muted)
+            add("/" + community, .mono, 11, .active)
+        }
+        if story.isEdited { add("edited", .regular, 12, .muted) }
+        return bottom
+    }
+
+    private static func age(from time: Int, to now: Int) -> String {
+        switch now - time {
+        case ..<60: "just now"
+        case let s where s < 3600: "\(s / 60)m ago"
+        case let s where s < 86400: "\(s / 3600)h ago"
+        case let s where s < 604_800: "\(s / 86400)d ago"
+        default: Date(timeIntervalSince1970: Double(time)).formatted(
+            Date.VerbatimFormatStyle(format: "\(day: .defaultDigits) \(month: .abbreviated) \(year: .defaultDigits)",
+                                     locale: Locale(identifier: "en_US"), timeZone: .gmt, calendar: Calendar(identifier: .gregorian)))
+        }
+    }
+}
