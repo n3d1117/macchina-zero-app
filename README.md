@@ -13,3 +13,5 @@ ZeroKit then draws everything you see with Metal: text, icons, avatars, even the
 ## Credits
 
 This is an unofficial app, not affiliated with or endorsed by Macchina Zero. The name, design, artwork and content all belong to Macchina Zero and its respective authors.
+
+The code is released under the [MIT license](LICENSE). [ZeroKit](ZeroKit/LICENSE) and the [artwork from the website](App/Resources/macchinazero-LICENSE.txt) are used under their own MIT licenses.
