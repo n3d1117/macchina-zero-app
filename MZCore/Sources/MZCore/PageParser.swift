@@ -1,0 +1,322 @@
+import Darwin
+
+struct PageParser {
+    var s: Scanner
+    private var writer: MarkdownWriter
+    private var avatars: [String: Avatar?] = [:]
+    private var ancestors: [Int] = []
+
+    init(_ bytes: UnsafeBufferPointer<UInt8>) {
+        s = Scanner(base: bytes.baseAddress!, pos: 0, end: bytes.count)
+        writer = MarkdownWriter(page: s)
+    }
+
+    mutating func rebase(_ bytes: UnsafeBufferPointer<UInt8>, at pos: Int) {
+        s = Scanner(base: bytes.baseAddress!, pos: pos, end: bytes.count)
+        writer.rebase(s)
+    }
+
+    mutating func feed() throws(ParseError) -> FeedPage {
+        try s.require("<main id=\"main\">")
+        return try feedItems()
+    }
+
+    private mutating func feedItems() throws(ParseError) -> FeedPage {
+        var page = FeedPage(items: [])
+        page.items.reserveCapacity(64)
+        while let start = s.find("<article class=\"", from: s.pos) {
+            guard let end = s.find("</article>", from: start) else { throw .missing("</article>", offset: start) }
+            if s.has("story", at: start + 16) {
+                page.items.append(.story(try story(start, end)))
+            } else if s.has("comment\"", at: start + 16) {
+                page.items.append(.comment(try comment(start, end, depth: 0)))
+            }
+            s.pos = end + 10
+        }
+        if page.items.isEmpty, s.find("class=\"empty", from: s.pos) == nil { throw .missing("feed items", offset: s.pos) }
+        (page.previous, page.next) = try pager()
+        return page
+    }
+
+    mutating func thread() throws(ParseError) -> ThreadPage {
+        let header = try threadHeader()
+        var page = ThreadPage(header: header, comments: [])
+        page.comments.reserveCapacity(min(max(header.commentCount, 0), 1024))
+        var depth = 0
+        var pending: Int?, from = s.pos
+        while true {
+            let edge = nextEdge(from: from)
+            guard let end = edge.comment ?? edge.close else { throw .missing("</section>", offset: from) }
+            if let pending { page.comments.append(try comment(pending, end, depth: depth)) }
+            guard let next = edge.comment else { return page }
+            if pending != nil { depth = nextDepth(after: s.pos, next, depth) }
+            pending = next
+            from = next + Self.commentStart.utf8CodeUnitCount
+        }
+    }
+
+    static let commentStart: StaticString = "<article class=\"comment\""
+
+    func nextEdge(from: Int) -> (comment: Int?, close: Int?) {
+        let comment = s.find(Self.commentStart, from: from)
+        if let close = s.find("</section>", from: from, to: comment) { return (nil, close) }
+        return (comment, nil)
+    }
+
+    func nextDepth(after from: Int, _ next: Int, _ depth: Int) -> Int {
+        if s.find("<div class=\"branch\">", from: from, to: next) != nil { return depth + 1 }
+        var closed = 0, i = from
+        while let j = s.find("</article>", from: i, to: next) { closed += 1; i = j + 10 }
+        return max(0, depth + 1 - closed)
+    }
+
+    mutating func threadHeader() throws(ParseError) -> ThreadHeader {
+        try s.require("<section class=\"lead\">")
+        guard let end = s.find("</section>", from: s.pos) else { throw .missing("</section>", offset: s.pos) }
+        var header = ThreadHeader(id: 0, story: nil, markdown: "", commentCount: 0, isClosed: false)
+        if let start = s.find("<article class=\"story", from: s.pos, to: end) {
+            guard let close = s.find("</article>", from: start, to: end) else { throw .missing("</article>", offset: start) }
+            header.story = try story(start, close)
+            s.pos = close
+        } else if s.find("removed-story", from: s.pos, to: end) == nil {
+            throw .missing("story", offset: s.pos)
+        }
+        if let body = s.find("<div class=\"body\">", from: s.pos, to: end) {
+            guard let close = s.find("</div>", from: body, to: end) else { throw .missing("</div>", offset: body) }
+            header.markdown = writer.convert(body + 18..<close)
+        }
+        s.pos = end
+        try s.require("data-thread=\"")
+        header.id = try s.integer()
+        try s.require("<h2>")
+        header.commentCount = try s.integer()
+        header.story?.commentCount = header.commentCount
+        guard let list = s.find("<section class=\"comments\"", from: s.pos) else { throw .missing("comments", offset: s.pos) }
+        header.isClosed = s.find("This discussion is closed.", from: s.pos, to: list) != nil
+        s.pos = list
+        return header
+    }
+
+    mutating func profile() throws(ParseError) -> ProfilePage {
+        try s.require("<div class=\"bar profile\">")
+        let picture = try avatar()
+        try s.require("<h1><span>")
+        let name = s.text(try s.take(until: "</span>"))
+        guard let h1 = s.find("</h1>", from: s.pos) else { throw .missing("</h1>", offset: s.pos) }
+        let author = Author(name: name, isAnonymous: false, isModerator: s.find("mod-badge", from: s.pos, to: h1) != nil, avatar: picture)
+        try s.require("<time title=\"")
+        guard let joined = s.date(try s.take(until: "\"")) else { throw .missing("joined date", offset: s.pos) }
+        try s.require("<span class=\"profile-stats\">")
+        try s.require("<strong>")
+        let stories = try s.integer()
+        try s.require("<strong>")
+        let comments = try s.integer()
+        try s.require("<strong>")
+        let spent = try s.integer()
+        var profile = Profile(author: author, joined: joined, storyCount: stories, commentCount: comments, spent: spent,
+                              spentIsMinimum: s.pos < s.end && s[s.pos] == UInt8(ascii: "+"), moderates: [])
+        guard let end = s.find("aria-label=\"Profile posts\"", from: s.pos) else { throw .missing("Profile posts", offset: s.pos) }
+        if let bio = s.find("<div class=\"bio\">", from: s.pos, to: end), let close = s.find("</div>", from: bio, to: end) {
+            var b = s.slice(bio, close)
+            if b.skip("<p dir=\"auto\">") { profile.bio = s.text(try b.take(until: "</p>")) }
+            if b.skip("<a href=\"") { profile.website = s.text(try b.take(until: "\"")) }
+        }
+        if let roles = s.find("<div class=\"profile-roles\">", from: s.pos, to: end), let close = s.find("</div>", from: roles, to: end) {
+            var r = s.slice(roles, close)
+            while r.skip("<a href=\"/") {
+                let path = s.text(try r.take(until: "\""))
+                profile.moderates.append(path.hasPrefix("s/") ? String(path.dropFirst(2)) : "")
+            }
+        }
+        s.pos = end
+        return ProfilePage(profile: profile, feed: try feedItems())
+    }
+
+    mutating func communities() throws(ParseError) -> CommunitiesPage {
+        try s.require("<form class=\"community-search\"")
+        var page = CommunitiesPage(communities: [], proposals: [])
+        if let list = s.find("<ol class=\"directory\">", from: s.pos) {
+            guard let end = s.find("</ol>", from: list) else { throw .missing("</ol>", offset: list) }
+            var d = s.slice(list, end)
+            while d.skip("<li><a href=\"/s/") {
+                let name = s.text(try d.take(until: "\""))
+                try d.require("<small>")
+                page.communities.append(Community(name: name, postCount: try d.integer()))
+            }
+            s.pos = end
+        }
+        while s.skip("<div class=\"proposal\">") {
+            try s.require("<a href=\"/s/")
+            let name = s.text(try s.take(until: "\""))
+            try s.require("<a href=\"/u/")
+            let creator = s.text(try s.take(until: "\""))
+            try s.require("<small>")
+            let votes = try s.integer()
+            s.pos += 1
+            let required = try s.integer()
+            try s.require("<span title=\"")
+            guard let expires = s.date(try s.take(until: "\"")) else { throw .missing("expiry", offset: s.pos) }
+            page.proposals.append(Proposal(name: name, creator: creator, votes: votes, votesRequired: required, expires: expires))
+        }
+        page.next = try pager().next
+        return page
+    }
+
+    private func pager() throws(ParseError) -> (previous: String?, next: String?) {
+        guard let i = s.find("<div class=\"pager\">", from: s.pos), let end = s.find("</div>", from: i) else { return (nil, nil) }
+        var p = s.slice(i, end), previous: String?, next: String?
+        while p.skip("<a href=\"") {
+            let path = s.text(try p.take(until: "\">"))
+            if s.has("More", at: p.pos) { next = path } else { previous = path }
+        }
+        return (previous, next)
+    }
+
+    private mutating func story(_ start: Int, _ end: Int) throws(ParseError) -> Story {
+        var a = s.slice(start, end)
+        try a.require("id=\"i")
+        let id = try a.integer()
+        try a.require("<b>")
+        let score = try a.integer()
+        guard let headline = a.find("<a class=\"headline\"", from: a.pos) else { throw .missing("headline", offset: a.pos) }
+        let pinned = a.find("class=\"pin-badge\"", from: a.pos, to: headline) != nil
+        a.pos = headline
+        try a.require("href=\"")
+        let target = try a.take(until: "\"")
+        try a.require(">")
+        let title = s.text(try a.take(until: "</a>"))
+        guard let meta = a.find("<div class=\"meta\">", from: a.pos) else { throw .missing("meta", offset: a.pos) }
+        var url: String?, domain: String?
+        if s[target.lowerBound] != UInt8(ascii: "/") { url = s.text(target) }
+        if let d = a.find("class=\"domain\"", from: a.pos, to: meta), let open = a.index(of: 0x3e, from: d), let close = a.find("<", from: open, to: meta) {
+            domain = s.text(open + 1..<close)
+        }
+        a.pos = meta + 18
+        guard let by = try author(&a) else { throw .missing("author", offset: a.pos) }
+        try a.require("title=\"")
+        guard let time = s.date(try a.take(until: "\"")) else { throw .missing("date", offset: a.pos) }
+        var story = Story(id: id, title: title, url: url, domain: domain, score: score, author: by, time: time, commentCount: 0, isPinned: pinned, isEdited: false)
+        let links = a.find("<div class=\"save-share\">", from: a.pos) ?? a.end
+        if let tag = a.find("<a class=\"tag\" href=\"/s/", from: a.pos, to: links), let q = a.index(of: 0x22, from: tag + 24) {
+            story.community = s.text(tag + 24..<q)
+        }
+        story.isEdited = a.find("<span>edited</span>", from: a.pos, to: links) != nil
+        if let d = a.find("<a class=\"discussion\"", from: a.pos, to: links) {
+            a.pos = d
+            try a.require("aria-label=\"")
+            story.commentCount = try a.integer()
+        }
+        return story
+    }
+
+    mutating func comment(_ start: Int, _ end: Int, depth: Int) throws(ParseError) -> Comment {
+        var a = s.slice(start, end)
+        try a.require("id=\"c")
+        let id = try a.integer()
+        guard let row = a.find("<div class=\"comment-row\">", from: a.pos) else { throw .missing("comment-row", offset: a.pos) }
+        var source: Comment.Source?
+        if let link = a.find("<a class=\"source\" href=\"", from: a.pos, to: row) {
+            a.pos = link + 24
+            let href = try a.take(until: "\"")
+            var h = s.slice(href.lowerBound, href.upperBound)
+            let story = h.skip("/item/") ? try? h.integer() : nil
+            try a.require(">")
+            source = .init(storyID: story, title: s.text(try a.take(until: "</a>")))
+        }
+        a.pos = row
+        try a.require("<b>")
+        let score = try a.integer()
+        try a.require("<div class=\"meta\">")
+        let by = try author(&a)
+        guard let links = a.find("<span class=\"comment-links\">", from: a.pos) else { throw .missing("comment-links", offset: a.pos) }
+        let original = a.find("<span class=\"tag\">OP<", from: a.pos, to: links) != nil
+        a.pos = links
+        try a.require("title=\"")
+        let time = s.date(try a.take(until: "\""))
+        guard let body = a.find("<div class=\"body", from: a.pos) else { throw .missing("body", offset: a.pos) }
+        let edited = a.find("<span>edited</span>", from: a.pos, to: body) != nil
+        a.pos = body
+        try a.require(">")
+        let text = try a.take(until: "</div>")
+        s.pos = a.pos
+        ancestors.removeSubrange(min(depth, ancestors.count)...)
+        let parent = ancestors.last
+        ancestors.append(id)
+        var comment = Comment(id: id, parentID: parent, depth: depth, status: .live, author: by, isOriginalPoster: original, isEdited: edited,
+                              score: score, time: time, markdown: "", reactions: [], source: source)
+        guard by != nil else {
+            if s.find("was deleted", from: text.lowerBound, to: text.upperBound) != nil { comment.status = .deleted }
+            else if s.find("by a moderator", from: text.lowerBound, to: text.upperBound) != nil { comment.status = .moderated }
+            else { comment.status = .unavailable }
+            return comment
+        }
+        comment.markdown = writer.convert(text)
+        if a.skip("<div class=\"reactions\">"), s.has("<span class=\"reaction-counts\"", at: a.pos),
+           let stop = a.find("<div class=\"actions\">", from: a.pos) {
+            var r = s.slice(a.pos, stop)
+            while r.skip("reactions.svg") {
+                try r.require("#")
+                let name = s.text(try r.take(until: "\""))
+                try r.require("</svg>")
+                let count = try r.integer()
+                if let kind = ReactionKind(rawValue: name) { comment.reactions.append(Reaction(kind: kind, count: count)) }
+            }
+        }
+        return comment
+    }
+
+    private mutating func author(_ a: inout Scanner) throws(ParseError) -> Author? {
+        while a.pos < a.end, s[a.pos] <= 0x20 { a.pos += 1 }
+        var known: String?
+        if a.has("<a class=\"author\" href=\"/u/", at: a.pos) {
+            a.pos += 27
+            known = s.text(try a.take(until: "\""))
+        } else if a.has("<span class=\"author deleted\">", at: a.pos) {
+            return nil
+        } else if !a.has("<span class=\"author\">", at: a.pos) {
+            throw .missing("author", offset: a.pos)
+        }
+        let picture: Avatar?
+        if let known, let hit = avatars[known] {
+            picture = hit
+            try a.require("</svg>")
+        } else {
+            picture = try avatar(&a)
+            if let known { avatars[known] = .some(picture) }
+        }
+        try a.require("<span>")
+        let byline = s.text(try a.take(until: "</span>"))
+        let badge = known != nil && s.has("<span class=\"mod-badge\"", at: a.pos)
+        if known != nil { try a.require("</a>") }
+        return Author(name: known ?? byline, isAnonymous: known == nil, isModerator: badge, avatar: picture)
+    }
+
+    private mutating func avatar() throws(ParseError) -> Avatar? { try avatar(&s) }
+
+    private func avatar(_ a: inout Scanner) throws(ParseError) -> Avatar? {
+        try a.require("<svg class=\"avatar\"")
+        let drawing = try a.take(until: "</svg>")
+        var d = s.slice(drawing.lowerBound, drawing.upperBound)
+        var pixels = [UInt32](repeating: 0, count: 256)
+        var painted = 0
+        while d.skip("<path stroke=\"#") {
+            var color: UInt32 = 0
+            while d.pos < d.end, s[d.pos] != 0x22 {
+                let c = s[d.pos]
+                color = color << 4 | UInt32(c <= 0x39 ? c &- 0x30 : (c | 0x20) &- 87)
+                d.pos += 1
+            }
+            guard d.skip("d=\"") else { return nil }
+            while d.pos < d.end, s[d.pos] == UInt8(ascii: "M") {
+                d.pos += 1
+                let x = try d.integer(); d.pos += 1
+                let y = try d.integer(); d.pos += 1
+                let n = try d.integer()
+                guard x >= 0, y >= 0, y < 16, n > 0, x + n <= 16 else { return nil }
+                for i in y * 16 + x..<y * 16 + x + n { pixels[i] = 0xff00_0000 | color }
+                painted += n
+            }
+        }
+        return painted == 256 ? Avatar(pixels: pixels) : nil
+    }
+}

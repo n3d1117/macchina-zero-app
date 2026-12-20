@@ -1,0 +1,158 @@
+import Foundation
+import Testing
+@testable import MZCore
+
+extension FeedPage {
+    var stories: [Story] { items.compactMap { if case .story(let s) = $0 { s } else { nil } } }
+    var comments: [MZCore.Comment] { items.compactMap { if case .comment(let c) = $0 { c } else { nil } } }
+}
+
+private let avatar = ##"<svg class="avatar"><path stroke="#0000d7" d=""## + (0..<16).map { "M0 \($0)h16" }.joined() + #""/></svg>"#
+
+private func byline(_ name: String) -> String {
+    switch name {
+    case "deleted": #"<span class="author deleted">"# + avatar + "deleted comment</span>"
+    case "anonymous": #"<span class="author">"# + avatar + " <span>anonymous-01</span></span>"
+    default: #"<a class="author" href="/u/\#(name)">"# + avatar + " <span>\(name)</span></a>"
+    }
+}
+
+private func comment(_ id: Int, by name: String = "remo", _ body: String, reactions: String = "", replies: String...) -> String {
+    let branch = replies.isEmpty ? "" : #"<div class="branch">"# + replies.joined() + "</div>"
+    return #"<article class="comment" id="c\#(id)"><div class="comment-row"><div class="score "><b>-2</b></div><div class="meta">"# + byline(name)
+        + ##"<span class="comment-links"><a class="comment-time" href="#c\##(id)" title="19 Dec 2026, 17:49 UTC">1h ago</a></span></div>"##
+        + #"<div class="body">\#(body)</div><div class="reactions">\#(reactions)</div><div class="actions"></div></div>\#(branch)</article>"#
+}
+
+private let love = ##"<span class="reaction-counts"><svg><use href="/static/reactions.svg?v=3#love"></use></svg>12</span>"##
+private let hostile = "&lt;article class=&#34;comment&#34; id=&#34;c1&#34;&gt;&lt;div class=&#34;branch&#34;&gt;"
+
+private let thread = #"<section class="lead"><article class="story" id="i7"><div class="score "><b>3</b></div>"#
+    + #"<h1><a class="headline" href="/item/7/x">Un &lt;tag&gt; &amp; l&#39;apostrofo</a></h1><div class="meta">"# + byline("ottavia")
+    + #"<a href="/item/7/x" title="19 Dec 2026, 17:49 UTC">1h ago</a></div></article><div class="body"><em>ciao</em></div></section>"#
+    + #"<div id="comments" data-thread="7"><h2>6 comments</h2></div><section class="comments">"#
+    + comment(1, "uno", reactions: love, replies:
+        comment(2, by: "deleted", "<em>this comment was deleted</em>", replies:
+            comment(3, by: "deleted", "<em>this comment was hidden by a moderator</em>", replies: comment(4, "quattro"))),
+        comment(5, by: "anonymous", hostile))
+    + comment(6, "sei") + "</section>"
+
+struct ThreadTests {
+    @Test func header() throws {
+        let header = try MZParser.thread(Array(thread.utf8)).header
+        let story = try #require(header.story)
+        #expect(header.id == 7)
+        #expect(story.title == "Un <tag> & l'apostrofo")
+        #expect(story.author.avatar?.pixels == Array(repeating: 0xff00_00d7, count: 256))
+        #expect(header.markdown == "*ciao*")
+    }
+
+    @Test func comments() throws {
+        let comments = try MZParser.thread(Array(thread.utf8)).comments
+        try #require(comments.map(\.id) == [1, 2, 3, 4, 5, 6])
+        #expect(comments.map(\.parentID) == [nil, 1, 2, 3, 1, nil])
+        #expect(comments.map(\.depth) == [0, 1, 2, 3, 1, 0])
+        #expect(comments.map(\.status) == [.live, .deleted, .moderated, .live, .live, .live])
+        #expect(comments[0].score == -2)
+        #expect(comments[0].reactions == [.init(kind: .love, count: 12)])
+        #expect(comments[1].author == nil)
+        #expect(comments[1].markdown.isEmpty)
+        #expect(comments[4].author?.isAnonymous == true)
+        #expect(comments[4].markdown == #"<article class="comment" id="c1"><div class="branch">"#)
+    }
+
+    @Test(arguments: [1, 7, 64, 1000, 100_000])
+    func streamMatchesWholePage(size: Int) throws {
+        let bytes = Array(thread.utf8)
+        let whole = try MZParser.thread(bytes)
+        var stream = ThreadStream(), comments: [MZCore.Comment] = []
+        for start in Swift.stride(from: 0, to: bytes.count, by: size) {
+            comments += try stream.feed(bytes[start..<min(start + size, bytes.count)])
+        }
+        try stream.finish()
+        let header = stream.header
+        #expect(header == whole.header)
+        #expect(comments == whole.comments)
+    }
+
+    @Test func truncatedPageThrows() throws {
+        let cut = Array(thread.utf8.dropLast(40))
+        #expect(throws: ParseError.self) { try MZParser.thread(cut) }
+        #expect(throws: ParseError.self) {
+            var stream = ThreadStream()
+            _ = try stream.feed(cut)
+            try stream.finish()
+        }
+    }
+
+    @Test(arguments: ["comment-row", "meta", "author", "comment-links", "body"])
+    func renamedMarkupThrows(name: String) {
+        let html = thread.replacing("class=\"\(name)\"", with: "class=\"renamed\"")
+        #expect(throws: ParseError.self) { try MZParser.thread(Array(html.utf8)) }
+    }
+
+    @Test func commentsOutsideTheSectionAreIgnored() throws {
+        let bytes = Array((thread + comment(9, "fuori") + "</section>").utf8)
+        var stream = ThreadStream()
+        let streamed = try stream.feed(bytes)
+        #expect(streamed.map(\.id) == [1, 2, 3, 4, 5, 6])
+        #expect(try MZParser.thread(bytes).comments == streamed)
+    }
+
+    @Test(arguments: ["999999999999999999", "-5"])
+    func absurdCommentCount(count: String) throws {
+        let html = thread.replacing("6 comments", with: "\(count) comments")
+        #expect(try MZParser.thread(Array(html.utf8)).comments.count == 6)
+    }
+
+    @Test func oversizedNumberThrows() {
+        let html = thread.replacing("id=\"c1\"", with: "id=\"c1234567890123456789\"")
+        #expect(throws: ParseError.self) { try MZParser.thread(Array(html.utf8)) }
+    }
+}
+
+private func story(_ id: Int, badge: String = "") -> String {
+    #"<article class="story" id="i\#(id)"><b>1</b><a class="headline" href="https://a.it">t</a><div class="meta">"#
+        + byline("remo").replacing("</a>", with: badge + "</a>") + #"<a title="19 Dec 2026, 17:49 UTC">1h</a></div></article>"#
+}
+
+private let profile = #"<div class="bar profile">"# + avatar + #"<h1><span>remo</span></h1><time title="10 Dec 2026"></time>"#
+    + #"<span class="profile-stats"><strong>1</strong><strong>2</strong><strong>42+</strong></span><div aria-label="Profile posts">"#
+    + story(1, badge: #"<span class="mod-badge">MOD</span>"#) + story(2) + "</div>"
+private let communities = #"<form class="community-search"></form><ol class="directory"><li><a href="/s/ai">ai</a><small>3 posts</small></li></ol>"#
+    + #"<div class="proposal"><a href="/s/go">go</a><a href="/u/remo">remo</a><small>2/5</small><span title="10 Dec 2026"></span></div>"#
+
+struct PageTests {
+    @Test func moderatorBadgeBelongsToEachPost() throws {
+        let page = try MZParser.profile(Array(profile.utf8))
+        #expect(page.profile.spentIsMinimum)
+        #expect(page.feed.stories.map(\.author.isModerator) == [true, false])
+        #expect(page.feed.stories.allSatisfy { $0.author.avatar != nil })
+    }
+
+    @Test func cutOffDirectoryThrows() throws {
+        let page = try MZParser.communities(Array(communities.utf8))
+        #expect(page.communities == [Community(name: "ai", postCount: 3)])
+        #expect(page.proposals.map(\.votesRequired) == [5])
+        let cut = communities.prefix(upTo: try #require(communities.range(of: "</ol>")).lowerBound)
+        #expect(throws: ParseError.self) { try MZParser.communities(Array(cut.utf8)) }
+    }
+
+    @Test(arguments: [thread, #"<main id="main">"# + story(1) + comment(2, "x"), profile, communities])
+    func damagedPagesNeverCrash(page: String) {
+        func parse(_ bytes: [UInt8]) {
+            let exact = Array(unsafeUninitializedCapacity: bytes.count) { out, n in n = out.initialize(fromContentsOf: bytes) }
+            _ = try? MZParser.thread(exact)
+            _ = try? MZParser.feed(exact)
+            _ = try? MZParser.profile(exact)
+            _ = try? MZParser.communities(exact)
+        }
+        let bytes = Array(page.utf8)
+        for end in bytes.indices { parse(Array(bytes[..<end])) }
+        for _ in 0..<1000 {
+            var copy = bytes
+            for _ in 0..<8 { copy[Int.random(in: 0..<copy.count)] = UInt8.random(in: 0...255) }
+            parse(copy)
+        }
+    }
+}

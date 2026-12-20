@@ -1,0 +1,24 @@
+public enum MZParser {
+    public static func feed(_ html: some Collection<UInt8>) throws(ParseError) -> FeedPage { try run(html) { p throws(ParseError) in try p.feed() } }
+    public static func thread(_ html: some Collection<UInt8>) throws(ParseError) -> ThreadPage { try run(html) { p throws(ParseError) in try p.thread() } }
+    public static func profile(_ html: some Collection<UInt8>) throws(ParseError) -> ProfilePage { try run(html) { p throws(ParseError) in try p.profile() } }
+    public static func communities(_ html: some Collection<UInt8>) throws(ParseError) -> CommunitiesPage { try run(html) { p throws(ParseError) in try p.communities() } }
+
+    public static func markdown(fromBody html: some Collection<UInt8>) -> String {
+        let result = try? run(html) { p throws(ParseError) in
+            var w = MarkdownWriter(page: p.s)
+            return w.convert(0..<p.s.end)
+        }
+        return result ?? ""
+    }
+
+    private static func run<T>(_ html: some Collection<UInt8>, _ body: (inout PageParser) throws(ParseError) -> T) throws(ParseError) -> T {
+        func go(_ bytes: UnsafeBufferPointer<UInt8>) -> Result<T, ParseError> {
+            guard !bytes.isEmpty else { return .failure(.missing("content", offset: 0)) }
+            var p = PageParser(bytes)
+            do throws(ParseError) { return .success(try body(&p)) } catch { return .failure(error) }
+        }
+        let result = html.withContiguousStorageIfAvailable(go) ?? Array(html).withUnsafeBufferPointer(go)
+        return try result.get()
+    }
+}
