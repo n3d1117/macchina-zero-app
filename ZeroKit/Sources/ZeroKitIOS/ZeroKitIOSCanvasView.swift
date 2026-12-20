@@ -53,7 +53,7 @@ public enum IOSSymbolRasterizer {
         let weight: UIImage.SymbolWeight = switch role {
         case .medium, .serifMedium, .monoMedium: .medium
         case .semibold: .semibold
-        case .bold, .monoBold: .bold
+        case .bold, .monoBold, .boldItalic: .bold
         case .heavy: .heavy
         case .regular, .italic, .mono: .regular
         }

@@ -2,7 +2,7 @@ import MZCore
 import UIKit
 import ZeroKitIOS
 
-final class HomeViewController: UIViewController, UIScrollViewDelegate {
+final class HomeViewController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     private let canvas = try! ZeroKitIOSCanvasView { name, size, _, scale in
         MainActor.assumeIsolated { Sprites.rasterize(name, size, scale) }
     }
@@ -11,6 +11,7 @@ final class HomeViewController: UIViewController, UIScrollViewDelegate {
     private let client = MZClient()
     private var loading: Task<Void, Never>?
     private var hasAppeared = false
+    private var touchedWhileGliding = false
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
 
@@ -23,9 +24,12 @@ final class HomeViewController: UIViewController, UIScrollViewDelegate {
         scrollView.alwaysBounceVertical = true
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.automaticallyAdjustsScrollIndicatorInsets = false
-        scrollView.addGestureRecognizer(UITapGestureRecognizer(target: self, action: #selector(tapped)))
+        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
+        tap.delegate = self
+        scrollView.addGestureRecognizer(tap)
         view.addSubview(scrollView)
         screen.loadNext = { [weak self] path in self?.load(path) }
+        screen.open = { [weak self] story in self?.navigationController?.pushViewController(ThreadViewController(story: story), animated: true) }
     }
 
     override func viewDidLayoutSubviews() {
@@ -36,7 +40,16 @@ final class HomeViewController: UIViewController, UIScrollViewDelegate {
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) { canvas.requestRender() }
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { screen.retry() }
-    @objc private func tapped() { screen.retry() }
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        touchedWhileGliding = scrollView.isDecelerating
+        return true
+    }
+
+    @objc private func tapped(_ tap: UITapGestureRecognizer) {
+        let point = tap.location(in: canvas)
+        guard !touchedWhileGliding else { return }
+        screen.handleTap(id: canvas.lastScene?.hitTest(pointPt: point)?.id ?? "", pointPt: point)
+    }
 
     override func viewIsAppearing(_ animated: Bool) {
         super.viewIsAppearing(animated)

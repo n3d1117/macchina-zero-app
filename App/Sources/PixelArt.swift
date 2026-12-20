@@ -12,6 +12,8 @@ nonisolated enum Icon: String {
     case search = "M3 1h7v2h2v7h-1v1h2v2h2v2h-3v-2h-2v-2H3V9H1V3h2zM4 3v1H3v4h1v1h5V8h1V4H9V3z"
     case plus = "M7 2h2v5h5v2H9v5H7V9H2V7h5z"
     case sun = "M7 0h2v3H7zM7 13h2v3H7zM0 7h3v2H0zM13 7h3v2h-3zM2 2h2v2H2zM12 2h2v2h-2zM2 12h2v2H2zM12 12h2v2h-2zM6 4h4v1h1v1h1v4h-1v1h-1v1H6v-1H5v-1H4V6h1V5h1z"
+    case share = "M8 1h1v1h1v1h1v1h1v1h1v1h1v1h1v2h-1v1h-1v1h-1v1h-1v1h-1v1H9v1H8v-5H5v1H4v1H3v1H2v2H1v-5h1V8h1V7h1V6h2V5h2z"
+    case back = "M2 7V9H4V11H6V13H8V15H10V1H8V3H6V5H4V7zM10 5H14V11H10z"
     case moon = "M6 1h3v1H8v1H7v5h1v1h1v1h5V9h1v2h-1v1h-1v1h-1v1h-2v1H5v-1H3v-2H2v-2H1V6h1V4h1V3h1V2h2zM12 1h1v2h2v1h-2v2h-1V4h-2V3h2z"
 }
 
@@ -26,6 +28,14 @@ nonisolated enum PixelArt {
                 c.setFillColor(color(pixel))
                 c.fill(CGRect(x: i % 16, y: i / 16, width: 1, height: 1))
             }
+        }
+    }
+
+    static func deleted(size: CGFloat, scale: CGFloat) -> CGImage? {
+        draw(width: size, height: size, scale: scale) { c in
+            c.addEllipse(in: CGRect(x: 0, y: 0, width: size, height: size))
+            c.clip()
+            art("deleted", in: CGRect(x: 0, y: 0, width: size, height: size), units: CGSize(width: 14, height: 14), c)
         }
     }
 

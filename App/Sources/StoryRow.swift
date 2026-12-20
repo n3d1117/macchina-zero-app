@@ -11,6 +11,13 @@ nonisolated enum Fonts {
         case .monoBold: UIFont.monospacedSystemFont(ofSize: size, weight: .bold)
         case .medium: UIFont.systemFont(ofSize: size, weight: .medium)
         case .semibold: UIFont.systemFont(ofSize: size, weight: .semibold)
+        case .bold: UIFont.systemFont(ofSize: size, weight: .bold)
+        case .italic:
+            CTFontCreateCopyWithSymbolicTraits(CTFontCreateUIFontForLanguage(.system, size, nil)!, size, nil, .italicTrait, .italicTrait)
+                ?? CTFontCreateUIFontForLanguage(.system, size, nil)!
+        case .boldItalic:
+            CTFontCreateCopyWithSymbolicTraits(UIFont.systemFont(ofSize: size, weight: .bold), size, nil, .italicTrait, .italicTrait)
+                ?? UIFont.systemFont(ofSize: size, weight: .bold)
         default: UIFont.systemFont(ofSize: size)
         }
     }
@@ -36,6 +43,7 @@ nonisolated struct StoryRow {
     static let badgeWidth: CGFloat = 70.5
     static let titleTracking: CGFloat = -0.012
 
+    let story: Story
     let id: Int
     let isPinned: Bool
     let score, comments: String
@@ -46,22 +54,24 @@ nonisolated struct StoryRow {
     private(set) var avatarCenter = CGPoint.zero
     private(set) var height: CGFloat = 0
 
-    init(_ story: Story, width: CGFloat, scale: CGFloat, now: Int) {
+    init(_ story: Story, width: CGFloat, scale: CGFloat, now: Int, lead: Bool = false) {
+        self.story = story
         id = story.id
-        isPinned = story.isPinned
+        isPinned = story.isPinned && !lead
         score = String(story.score)
         comments = String(story.commentCount)
         avatar = story.author.avatar.map { "avatar\($0.hashValue)" }
         portrait = story.author.avatar.map { ($0, PixelArt.avatar($0, size: 30, scale: scale)) }
-        let room = width - 133
-        let bottom = title(story, room: room)
+        let room = width - (lead ? 123 : 133)
+        let bottom = title(story, room: room, size: lead ? 17 : 15, top: lead ? 20 : 10)
         let end = meta(story, top: bottom + 5, room: room, now: now)
-        height = 21 + max(70, end - 10)
+        height = lead ? end + 10 : 21 + max(70, end - 10)
     }
 
-    private mutating func title(_ story: Story, room: CGFloat) -> CGFloat {
-        let font = Fonts.font(.semibold, 15), small = Fonts.font(.regular, 11.5)
-        let kern = Self.titleTracking * 15
+    private mutating func title(_ story: Story, room: CGFloat, size: CGFloat, top: CGFloat) -> CGFloat {
+        let font = Fonts.font(.semibold, size), small = Fonts.font(.regular, 11.5)
+        let kern = Self.titleTracking * size
+        let step = (size * 1.35 * 100).rounded() / 100
         let string = NSMutableAttributedString(string: story.title, attributes: [.init(kCTFontAttributeName as String): font, .init(kCTKernAttributeName as String): kern])
         let split = string.length
         if let domain = story.domain {
@@ -69,13 +79,14 @@ nonisolated struct StoryRow {
             string.append(NSAttributedString(string: domain, attributes: [.init(kCTFontAttributeName as String): small]))
         }
         let typesetter = CTTypesetterCreateWithAttributedString(string)
-        var start = 0, top: CGFloat = 10, indent: CGFloat = isPinned ? Self.badgeWidth + 6.6 : 0
+        var start = 0, top = top, indent: CGFloat = isPinned ? Self.badgeWidth + 6.6 : 0
         while start < string.length {
             let count = max(1, CTTypesetterSuggestLineBreak(typesetter, start, Double(room - indent)))
-            let line = NSRange(location: start, length: count), baseline = top + 1.28 + CTFontGetAscent(font)
+            let line = NSRange(location: start, length: count)
+            let baseline = top + (size == 15 ? 1.28 : (step - CTFontGetAscent(font) - CTFontGetDescent(font)) / 2) + CTFontGetAscent(font)
             let heading = NSIntersectionRange(line, NSRange(location: 0, length: split))
             if heading.length > 0 {
-                texts.append(Text(string: string.mutableString.substring(with: heading), x: Self.left + indent, baseline: baseline, role: .semibold, size: 15, tone: .ink))
+                texts.append(Text(string: string.mutableString.substring(with: heading), x: Self.left + indent, baseline: baseline, role: .semibold, size: size, tone: .ink))
             }
             let site = NSIntersectionRange(line, NSRange(location: split + 1, length: max(0, string.length - split - 1)))
             if site.length > 0 {
@@ -85,7 +96,7 @@ nonisolated struct StoryRow {
                 texts.append(Text(string: string.mutableString.substring(with: site), x: Self.left + indent + x, baseline: baseline, role: .regular, size: 11.5, tone: .muted))
             }
             start += count
-            top += isPinned && indent > 0 ? 21.4 : 20.25
+            top += isPinned && indent > 0 ? 21.4 : step
             indent = 0
         }
         return top
@@ -128,7 +139,7 @@ nonisolated struct StoryRow {
         return bottom
     }
 
-    private static func age(from time: Int, to now: Int) -> String {
+    static func age(from time: Int, to now: Int) -> String {
         switch now - time {
         case ..<60: "just now"
         case let s where s < 3600: "\(s / 60)m ago"

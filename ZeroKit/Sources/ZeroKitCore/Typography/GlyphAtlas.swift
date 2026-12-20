@@ -19,13 +19,14 @@ public enum FontRole: Int, Hashable, Sendable, CaseIterable {
     case monoMedium = 7
     case serifMedium = 8
     case monoBold = 9
+    case boldItalic = 10
 
     public var weight: CGFloat {
         switch self {
         case .regular, .italic, .mono: return 0.0
         case .medium, .monoMedium, .serifMedium: return 0.23
         case .semibold: return 0.30
-        case .bold, .monoBold: return 0.40
+        case .bold, .monoBold, .boldItalic: return 0.40
         case .heavy: return 0.56
         }
     }
@@ -434,6 +435,9 @@ public final class GlyphAtlas {
         case .semibold: created = UIFont.systemFont(ofSize: scaledSize, weight: .semibold)
         case .bold: created = UIFont.systemFont(ofSize: scaledSize, weight: .bold)
         case .monoBold: created = UIFont.monospacedSystemFont(ofSize: scaledSize, weight: .bold)
+        case .boldItalic:
+            let base = UIFont.systemFont(ofSize: scaledSize, weight: .bold) as CTFont
+            created = CTFontCreateCopyWithSymbolicTraits(base, scaledSize, nil, .italicTrait, .italicTrait) ?? base
         case .serifMedium:
             // Pure CoreText editorial serif (Charter -> Georgia fallback; zero AppKit dependency!)
             let charter = CTFontCreateWithName("Charter-Roman" as CFString, scaledSize, nil)
