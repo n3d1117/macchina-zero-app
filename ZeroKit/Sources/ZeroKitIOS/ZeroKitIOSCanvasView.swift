@@ -321,7 +321,7 @@ public final class ZeroKitIOSCanvasView: UIView, UIGestureRecognizerDelegate {
             let ratio = curScale / max(0.05, lastPinchScale)
             lastPinchScale = curScale
             let logDelta = Float(log2(ratio))
-            // Map log2(scaleRatio) cleanly into Calendar36kLab's log2 zoom space (delta * 1.55 == log2 change)
+            // Normalized log2 zoom delta (delta * 1.55 == log2 change), clamped per event
             let normalizedDelta = max(-0.45, min(0.45, logDelta / 1.55))
             controller?.handlePinch(delta: normalizedDelta, centerPt: center, began: false, ended: false)
             requestRender()

@@ -104,28 +104,26 @@ final class HomeScreen: ZeroKitIOSPageController {
     func handleTap(id: String, pointPt: CGPoint) {}
 
     func buildScene(ctx: RenderContext, viewportPt: CGSize, safeArea: UIEdgeInsets, scale: Float, isLightMode: Bool, activeTouchPt: CGPoint?, pressedID: String?) {
-        ctx.withLockedModernChrome {
-            let pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark)
-            let width = viewportPt.width, top = safeArea.top - scrollView.contentOffset.y
-            ctx.clearColor = pen.theme.paper
-            if top > 0 { pen.fill(CGRect(x: 0, y: 0, width: width, height: top), Theme.sky) }
-            if top + Self.headerHeight > 0 { header(pen, width, top, isLightMode) }
+        let pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark)
+        let width = viewportPt.width, top = safeArea.top - scrollView.contentOffset.y
+        ctx.clearColor = pen.theme.paper
+        if top > 0 { pen.fill(CGRect(x: 0, y: 0, width: width, height: top), Theme.sky) }
+        if top + Self.headerHeight > 0 { header(pen, width, top, isLightMode) }
 
-            for (y, row) in rows[firstVisible(at: -top)...] {
-                if y + top > viewportPt.height { break }
-                draw(row, pen, width, y + top)
-            }
-            if next != nil, !rows.isEmpty {
-                pen.text("More →", x: 25, middle: contentHeight - 25 + top, .mono, 13, pen.theme.active)
-            }
-            if let message {
-                for (i, line) in atlas.wrapLines(text: message, role: .regular, sizePt: 15, maxWidthPt: width - 48).enumerated() {
-                    let x = (width - atlas.measureWidth(text: line.text, role: .regular, sizePt: 15)) / 2
-                    pen.text(line.text, x: x, middle: top + contentHeight + 60 + CGFloat(i) * 22, .regular, 15, pen.theme.muted)
-                }
-            }
-            pen.fill(CGRect(x: 0, y: 0, width: width, height: safeArea.top), Theme.sky, layer: .overlay)
+        for (y, row) in rows[firstVisible(at: -top)...] {
+            if y + top > viewportPt.height { break }
+            draw(row, pen, width, y + top)
         }
+        if next != nil, !rows.isEmpty {
+            pen.text("More →", x: 25, middle: contentHeight - 25 + top, .mono, 13, pen.theme.active)
+        }
+        if let message {
+            for (i, line) in atlas.wrapLines(text: message, role: .regular, sizePt: 15, maxWidthPt: width - 48).enumerated() {
+                let x = (width - atlas.measureWidth(text: line.text, role: .regular, sizePt: 15)) / 2
+                pen.text(line.text, x: x, middle: top + contentHeight + 60 + CGFloat(i) * 22, .regular, 15, pen.theme.muted)
+            }
+        }
+        pen.fill(CGRect(x: 0, y: 0, width: width, height: safeArea.top), Theme.sky, layer: .overlay)
     }
 
     private func firstVisible(at offset: CGFloat) -> Int {
