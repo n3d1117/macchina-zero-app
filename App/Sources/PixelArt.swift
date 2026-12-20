@@ -13,6 +13,7 @@ nonisolated enum Icon: String {
     case plus = "M7 2h2v5h5v2H9v5H7V9H2V7h5z"
     case share = "M8 1h1v1h1v1h1v1h1v1h1v1h1v1h1v2h-1v1h-1v1h-1v1h-1v1h-1v1H9v1H8v-5H5v1H4v1H3v1H2v2H1v-5h1V8h1V7h1V6h2V5h2z"
     case back = "M2 7V9H4V11H6V13H8V15H10V1H8V3H6V5H4V7zM10 5H14V11H10z"
+    case external = "M1 3h6v2H3v8h8V9h2v6H1zM9 1h6v6h-2V5h-1v1h-1v1h-1v1H9v1H8v1H6V8h1V7h1V6h1V5h1V4h1V3H9z"
 }
 
 nonisolated enum PixelArt {
@@ -40,6 +41,14 @@ nonisolated enum PixelArt {
     static func coin(size: CGFloat, scale: CGFloat) -> CGImage? {
         draw(width: size, height: size, scale: scale) { c in
             art(resource("coin"), in: CGRect(x: 0, y: 0, width: size, height: size), units: CGSize(width: 16, height: 16), c)
+        }
+    }
+
+    static func folder(size: CGFloat, scale: CGFloat) -> CGImage? {
+        draw(width: size, height: size, scale: scale) { c in
+            art(##"fill="#282442" d="M1 1h8v1h1v1h12v1h1v1h1v14H1v-1H0V2h1z" fill="#8ca9df" d="M1 2h7v1h1v1h13v2H1zM1 7h21v10H1z""##
+                + ##"fill="#d7e6ff" d="M1 2h7v1H2v3H1zM1 7h21v1H2v8H1z" fill="#526ea7" d="M21 8h1v9H1v-1h20z""##,
+                in: CGRect(x: 0, y: size / 12, width: size, height: size * 5 / 6), units: CGSize(width: 24, height: 20), c)
         }
     }
 

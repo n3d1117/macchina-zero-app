@@ -75,6 +75,15 @@ struct ThreadTests {
         #expect(comments == whole.comments)
     }
 
+    @Test func newestRepliesKeepTheirParent() throws {
+        let reply = comment(9, "nove").replacing(#"id="c9">"#, with: #"id="c9"><a class="source" href="/item/7/x#c6">↳ remo · sei</a>"#)
+        let html = thread.replacing(#"</section>"#, with: reply + "</section>").replacing(#"<section class="comments">"#, with: #"<section class="comments">"#)
+        let comments = try MZParser.thread(Array(html.utf8)).comments
+        let flat = try #require(comments.last)
+        #expect(flat.id == 9 && flat.depth == 0 && flat.parentID == 6)
+        #expect(comments.first { $0.id == 6 }?.parentID == nil)
+    }
+
     @Test func truncatedPageThrows() throws {
         let cut = Array(thread.utf8.dropLast(40))
         #expect(throws: ParseError.self) { try MZParser.thread(cut) }
@@ -120,6 +129,7 @@ private let profile = #"<div class="bar profile">"# + avatar + #"<h1><span>remo<
     + #"<span class="profile-stats"><strong>1</strong><strong>2</strong><strong>42+</strong></span><div aria-label="Profile posts">"#
     + story(1, badge: #"<span class="mod-badge">MOD</span>"#) + story(2) + "</div>"
 private let communities = #"<form class="community-search"></form><ol class="directory"><li><a href="/s/ai">ai</a><small>3 posts</small></li></ol>"#
+    + "<p>Opening a community takes <strong>5 votes within 7 days</strong>.</p>"
     + #"<div class="proposal"><a href="/s/go">go</a><a href="/u/remo">remo</a><small>2/5</small><span title="10 Dec 2026"></span></div>"#
 
 private func tools(_ login: String) -> [UInt8] { Array((#"<div class="tools">"# + login + "</div>").utf8) }
@@ -160,8 +170,23 @@ struct PageTests {
         let page = try MZParser.communities(Array(communities.utf8))
         #expect(page.communities == [Community(name: "ai", postCount: 3)])
         #expect(page.proposals.map(\.votesRequired) == [5])
+        #expect(page.votesRequired == 5)
         let cut = communities.prefix(upTo: try #require(communities.range(of: "</ol>")).lowerBound)
         #expect(throws: ParseError.self) { try MZParser.communities(Array(cut.utf8)) }
+    }
+
+    @Test func foundingRulesWithoutProposals() throws {
+        let html = #"<form class="community-search"></form><p>Opening a community takes <strong>10 votes within 7 days</strong>.</p>"#
+        let page = try MZParser.communities(Array(html.utf8))
+        #expect(page.votesRequired == 10)
+        #expect(page.communities.isEmpty && page.proposals.isEmpty)
+        #expect(try MZParser.communities(Array(#"<form class="community-search"></form>"#.utf8)).votesRequired == nil)
+    }
+
+    @Test func searchResultsKeepTheirPager() throws {
+        let html = #"<form class="community-search"></form><ol class="directory"><li><a href="/s/ai">ai</a><small>3 posts</small></li></ol>"#
+            + #"<div class="pager"><a href="/communities?q=a&amp;page=2">More →</a></div><a href="/communities">← Back</a>"#
+        #expect(try MZParser.communities(Array(html.utf8)).next == "/communities?q=a&page=2")
     }
 
     @Test(arguments: [thread, #"<main id="main">"# + story(1) + comment(2, "x"), profile, communities])

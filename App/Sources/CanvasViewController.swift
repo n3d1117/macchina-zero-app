@@ -44,6 +44,17 @@ struct Menu {
     var regions: [String] = []
 }
 
+extension Menu.Item {
+    static func opener(_ id: String, _ url: URL) -> Self {
+        switch CanvasViewController.Route(url) {
+        case .page(let path) where path.hasPrefix("/u/"): .tap(id, title: "Open Profile", symbol: "person.crop.circle")
+        case .page(let path) where path.hasPrefix("/s/"): .tap(id, title: "Open Community", symbol: "folder")
+        case .thread: .tap(id, title: "Open Discussion", symbol: "text.bubble")
+        default: .tap(id, title: "Open Link", symbol: "safari")
+        }
+    }
+}
+
 final class CanvasScrollView: UIScrollView {
     var target: (CGPoint) -> UIView? = { _ in nil }
     let code = CodeScroll()
@@ -93,6 +104,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     var page: (any CanvasPage)? { canvas.controller as? any CanvasPage }
     var subtitle: String? { nil }
+    var address: String? { nil }
     var isSelecting: Bool { textHost.hasSelection }
 
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
@@ -225,25 +237,38 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     // MARK: Links
 
-    static func item(_ id: Int) -> URL { MZClient.site.appending(path: "item/\(id)") }
+    static func item(_ id: Int) -> URL { Site.item(id) }
 
-    private enum Route {
-        case home
-        case feed(String)
-        case thread(Int, comment: Int?)
+    fileprivate enum Route {
+        case page(String)
+        case thread(Int, comment: Int?, newest: Bool)
 
         init?(_ url: URL) {
             guard ["http", "https"].contains(url.scheme?.lowercased()), let host = url.host()?.lowercased(), let site = MZClient.site.host(),
                   host == site || host == "www." + site else { return nil }
             let path = url.pathComponents.dropFirst().map { $0 }, query = URLComponents(url: url, resolvingAgainstBaseURL: true)?.queryItems ?? []
+            let show = query.count == 1 && query[0].name == "show" ? query[0].value : nil
+            func scoped(_ kind: String, _ modes: [String]) -> Self? {
+                guard path.count == 2, query.isEmpty || modes.contains(show ?? ""),
+                      let name = path[1].addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-_."))) else { return nil }
+                return .page("/\(kind)/\(name)" + (show.map { "?show=\($0)" } ?? ""))
+            }
             switch path.first {
-            case nil where query.isEmpty: self = .home
-            case "new" where path.count == 1 && query.isEmpty: self = .feed("/new")
-            case "s" where path.count == 2 && query.isEmpty: self = .feed("/s/" + path[1])
+            case nil where query.isEmpty: self = .page("/")
+            case "new" where path.count == 1 && query.isEmpty: self = .page("/new")
+            case "comments" where path.count == 1 && query.isEmpty: self = .page("/comments")
+            case "communities" where path.count == 1 && query.isEmpty: self = .page("/communities")
+            case "s":
+                guard let route = scoped("s", ["new", "comments"]) else { return nil }
+                self = route
+            case "u":
+                guard let route = scoped("u", ["stories", "comments"]) else { return nil }
+                self = route
             case "item" where path.count >= 2:
                 guard let id = Int(path[1]) else { return nil }
                 let anchor = url.fragment().flatMap { $0.hasPrefix("c") ? Int($0.dropFirst()) : nil }
-                self = .thread(id, comment: anchor ?? query.first { $0.name == "focus" || $0.name == "comment" }?.value.flatMap { Int($0) })
+                self = .thread(id, comment: anchor ?? query.first { $0.name == "focus" || $0.name == "comment" }?.value.flatMap { Int($0) },
+                               newest: anchor == nil && query.contains { $0.name == "show" && $0.value == "new" })
             default: return nil
             }
         }
@@ -252,16 +277,15 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     func open(_ url: URL) {
         opening?.cancel()
         switch Route(url) {
-        case .home: navigationController?.popToRootViewController(animated: true)
-        case .feed(let path): navigationController?.pushViewController(HomeViewController(path: path), animated: true)
-        case .thread(let id, let comment):
-            guard !showInPlace(id, comment: comment) else { return }
+        case .page(let path): show(path)
+        case .thread(let id, let comment, let newest):
+            guard !showInPlace(id, comment: comment, newest: newest) else { return }
             opening = Task { [weak self] in
                 let story = try? await Self.story(id)
                 guard let self, !Task.isCancelled, navigationController?.topViewController === self,
                       navigationController?.transitionCoordinator == nil, presentedViewController == nil else { return }
                 if let story {
-                    navigationController?.pushViewController(ThreadViewController(story: story, comment: comment), animated: true)
+                    navigationController?.pushViewController(ThreadViewController(story: story, comment: comment, newest: newest), animated: true)
                 } else {
                     browse(url)
                 }
@@ -270,7 +294,54 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         }
     }
 
-    func showInPlace(_ id: Int, comment: Int?) -> Bool { false }
+    func showInPlace(_ id: Int, comment: Int?, newest: Bool) -> Bool { false }
+
+    func cancelOpening() { opening?.cancel() }
+
+    func logIn() { present(UINavigationController(rootViewController: LoginViewController()), animated: true) }
+
+    func showAccount() {
+        guard case .member(let account) = Session.shared.state else { return }
+        let sheet = UIAlertController(title: account.name, message: "\(account.balance) streetcred", preferredStyle: .actionSheet)
+        sheet.addAction(UIAlertAction(title: "Log Out", style: .destructive) { _ in Session.shared.logOut() })
+        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
+        sheet.popoverPresentationController?.sourceView = view
+        sheet.popoverPresentationController?.sourceRect = canvas.lastScene?.hitRegions.first { $0.id == "account" }?.rectPt ?? view.bounds
+        present(sheet, animated: true)
+    }
+
+
+    static func page(_ path: String) -> CanvasViewController { path == "/communities" ? CommunitiesViewController() : HomeViewController(path: path) }
+
+    private func show(_ path: String) {
+        guard let navigationController else { return }
+        if address == path { return scrollView.setContentOffset(.zero, animated: true) }
+        if (navigationController.viewControllers.first as? CanvasViewController)?.address == path {
+            navigationController.popToRootViewController(animated: true)
+        } else {
+            navigationController.pushViewController(Self.page(path), animated: true)
+        }
+    }
+
+    /// Tabs swap pages in place. Inside a community or a profile they keep the rest of the stack.
+    func switchTab(_ path: String) {
+        guard let navigationController else { return }
+        guard address != path else {
+            scrollView.setContentOffset(.zero, animated: true)
+            return
+        }
+        func base(_ path: String?) -> Substring? { path?.split(separator: "?").first.flatMap { $0.hasPrefix("/s/") || $0.hasPrefix("/u/") ? $0 : nil } }
+        var stack = navigationController.viewControllers
+        if let mine = base(address), mine == base(path) {
+            stack[stack.count - 1] = Self.page(path)
+        } else if let match = stack.last(where: { ($0 as? CanvasViewController)?.address == path }) {
+            navigationController.popToViewController(match, animated: true)
+            return
+        } else {
+            stack = [Self.page(path)]
+        }
+        navigationController.setViewControllers(stack, animated: false)
+    }
 
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)

@@ -12,27 +12,40 @@ enum Sprites {
         if let avatar = avatars[name] { return PixelArt.avatar(avatar, size: size, scale: scale) }
         if name == "coin" { return PixelArt.coin(size: size, scale: scale) }
         if name == "deleted" { return PixelArt.deleted(size: size, scale: scale) }
+        if name == "folder" { return PixelArt.folder(size: size, scale: scale) }
         if let kind = ReactionKind(rawValue: name) { return PixelArt.reaction(kind, size: size, scale: scale) }
         return PixelArt.icon(name, size: size, scale: scale)
     }
 }
 
 final class HomeScreen: CanvasPage {
-    static let headerHeight: CGFloat = 79
     private static let pagerHeight: CGFloat = 50
 
     var loadNext: (String) -> Void = { _ in }
-    private let path: String
+    var open: (FeedItem) -> Void = { _ in }
+    var go: (URL) -> Void = { _ in }
+    var tab: (String) -> Void = { _ in }
+    var logIn: () -> Void = {}
+    var showAccount: () -> Void = {}
+    private(set) var path: String
+    private let community: (name: String, mark: (rects: [CGRect], width: Int))?
+    private let tabs: [String]
+    private let selectedTab: Int?
     private let scrollView: UIScrollView
     private var message: String?
     private var pagingFailed = false
-    private var contentHeight = headerHeight
-    private var rows: [(y: CGFloat, row: StoryRow)] = []
-    private var incoming: ArraySlice<StoryRow> = []
+    private var inset: CGFloat = 0
+    private var contentHeight: CGFloat
+    private var profile: ProfileHeader?
+    private var incomingProfile: ProfileHeader?
+    private var rows: [(y: CGFloat, row: FeedRow)] = []
+    private var incoming: ArraySlice<FeedRow> = []
     private var prepared = 0
     private var known: Set<Int> = []
     private var next: String?
     private var visited: Set<String> = []
+    private var links: [String: URL] = [:]
+    private var shifts: [String: [Int: CGFloat]] = [:]
     private let atlas: GlyphAtlas
     private let scale: Float
     var zoom: Zoom
@@ -43,50 +56,122 @@ final class HomeScreen: CanvasPage {
         self.atlas = atlas
         self.scale = Float(scale)
         self.zoom = zoom
+        let base = path.split(separator: "?").first.map(String.init) ?? path
+        let name = base.hasPrefix("/s/") ? String(base.dropFirst(3)) : nil
+        community = name.map { ($0, Wordmark.runs($0)) }
+        tabs = name.map { ["/s/\($0)", "/s/\($0)?show=new", "/s/\($0)?show=comments", "/communities"] } ?? ["/", "/new", "/comments", "/communities"]
+        selectedTab = tabs.firstIndex(of: path)
+        contentHeight = Pen.toolbarHeight(community: name != nil)
         atlas.tracking[.semibold] = StoryRow.titleTracking
     }
 
-    @concurrent static func layout(_ stories: [Story], width: CGFloat, scale: CGFloat, zoom: Zoom) async -> [StoryRow] {
+    private var toolbarHeight: CGFloat { Pen.toolbarHeight(community: community != nil) }
+    private var headerHeight: CGFloat { toolbarHeight + (profile?.height ?? 0) }
+    private var show: String? { URLComponents(string: path)?.queryItems?.first { $0.name == "show" }?.value }
+
+    @concurrent static func layout(_ items: [FeedItem], profile: Profile?, path: String, width: CGFloat, scale: CGFloat, zoom: Zoom) async -> (rows: [FeedRow], profile: ProfileHeader?) {
         let now = Int(Date().timeIntervalSince1970)
-        return stories.map { StoryRow($0, width: width, scale: scale, zoom: zoom, now: now) }
+        var thread = ThreadLayout(width: width, scale: scale, zoom: zoom, now: now)
+        let rows = items.map { item in
+            switch item {
+            case .story(let story): FeedRow(StoryRow(story, width: width, scale: scale, zoom: zoom, now: now))
+            case .comment(let comment): FeedRow(thread.comments([comment])[0])
+            }
+        }
+        return (rows, profile.map { ProfileHeader($0, path: path, width: width, scale: scale, zoom: zoom) })
     }
 
-    func stale(_ zoom: Zoom) -> [Story] { (rows.map(\.row) + incoming).filter { $0.zoom != zoom }.map(\.story) }
+    func stale(_ zoom: Zoom) -> (items: [FeedItem], profile: Profile?) {
+        let header = incomingProfile ?? profile
+        return ((rows.map(\.row) + incoming).filter { $0.zoom != zoom }.map(\.item), header.flatMap { $0.zoom == zoom ? nil : $0.profile })
+    }
 
-    func replace(_ fresh: [StoryRow]) {
-        let fresh = Dictionary(fresh.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
+    func replace(_ fresh: [FeedRow], profile header: ProfileHeader?) {
+        shifts.removeAll()
+        let fresh = Dictionary(fresh.map { ($0.key, $0) }, uniquingKeysWith: { $1 })
         let offset = scrollView.contentOffset.y, anchor = firstVisible(at: offset)
         let part = anchor < rows.count ? (offset - rows[anchor].y) / rows[anchor].row.height : 0
-        var y = Self.headerHeight
+        if var header {
+            if incomingProfile != nil {
+                incomingProfile = header
+            } else {
+                if let name = header.avatar, let source = header.portrait?.source, Sprites.avatars[name] == nil { Sprites.avatars[name] = source }
+                header.portrait = nil
+                profile = header
+            }
+        }
+        var y = headerHeight
         for i in rows.indices {
-            if var row = fresh[rows[i].row.id] {
+            if var row = fresh[rows[i].row.key] {
                 row.portrait = nil
                 rows[i].row = row
             }
             rows[i].y = y
             y += rows[i].row.height
         }
-        incoming = incoming.map { fresh[$0.id] ?? $0 }[...]
+        incoming = incoming.map { fresh[$0.key] ?? $0 }[...]
         prepared = 0
         if anchor < rows.count, part >= 0, offset > 0 { scrollView.contentOffset.y = rows[anchor].y + part * rows[anchor].row.height }
     }
 
-    func append(_ page: [StoryRow], next: String?) {
-        incoming += page.filter { known.insert($0.id).inserted }
+    var profileModel: Profile? { (incomingProfile ?? profile)?.profile }
+
+    func show(_ path: String, profile header: ProfileHeader) {
+        self.path = path
+        incomingProfile = header
+        rows = []
+        incoming = []
+        prepared = 0
+        known = []
+        visited = []
+        next = nil
+        message = nil
+        pagingFailed = false
+        shifts.removeAll()
+        contentHeight = bottom
+    }
+
+    func append(_ page: [FeedRow], profile header: ProfileHeader?, next: String?) {
+        if profile == nil, incomingProfile == nil { incomingProfile = header }
+        incoming += page.filter { known.insert($0.key).inserted }
         self.next = next.flatMap { visited.insert($0).inserted ? $0 : nil }
-        message = rows.isEmpty && incoming.isEmpty ? "No posts yet." : nil
+        message = rows.isEmpty && incoming.isEmpty ? emptyMessage : nil
+    }
+
+    private var emptyMessage: String {
+        if path.hasPrefix("/u/") { return show == "stories" ? "No stories yet." : show == "comments" ? "No comments yet." : "Nothing here yet." }
+        if community != nil, show == "comments" { return "No comments yet." }
+        return path == "/comments" ? "Nothing here yet." : "No stories yet."
     }
 
     /// Rows only appear once their glyphs are in the atlas, so drawing never waits for rasterization.
     private func prepareRows() {
         let deadline = CACurrentMediaTime() + 0.0015
+        if var header = incomingProfile {
+            while prepared < header.ink.texts.count {
+                guard CACurrentMediaTime() < deadline else { return }
+                let text = header.ink.texts[prepared]
+                _ = atlas.shapeLine(text: text.string, role: text.role, sizePt: text.size, scale: scale)
+                prepared += 1
+            }
+            prepared = 0
+            if let name = header.avatar {
+                if Sprites.avatars[name] == nil { Sprites.avatars[name] = header.portrait?.source }
+                Sprites.ready = (name, header.portrait?.image)
+                _ = atlas.symbolEntry(name: name, pointSize: header.side, scale: scale, keepsColor: true)
+                Sprites.ready = nil
+            }
+            header.portrait = nil
+            profile = header
+            incomingProfile = nil
+        }
         while var row = incoming.first, CACurrentMediaTime() < deadline {
             switch prepared {
-            case row.texts.indices:
-                let text = row.texts[prepared]
+            case row.glyphs.indices:
+                let text = row.glyphs[prepared]
                 _ = atlas.shapeLine(text: text.string, role: text.role, sizePt: text.size, scale: scale)
-            case row.texts.count:
-                for count in [row.score, row.comments] { _ = atlas.shapeLine(text: count, role: .monoMedium, sizePt: row.zoom.icon(12), scale: scale) }
+            case row.glyphs.count:
+                for symbol in row.symbols { _ = atlas.symbolEntry(name: symbol, pointSize: row.zoom.icon(16), scale: scale, keepsColor: true) }
             default:
                 if let name = row.avatar {
                     if Sprites.avatars[name] == nil { Sprites.avatars[name] = row.portrait?.source }
@@ -104,38 +189,31 @@ final class HomeScreen: CanvasPage {
         contentHeight = bottom + (next == nil || rows.isEmpty ? 0 : Self.pagerHeight)
     }
 
-    private var bottom: CGFloat { rows.last.map { $0.y + $0.row.height } ?? Self.headerHeight }
+    private var bottom: CGFloat { rows.last.map { $0.y + $0.row.height } ?? headerHeight }
 
     func fail() {
         pagingFailed = true
-        if rows.isEmpty { message = "Could not load Macchina Zero. Tap to try again." }
+        if rows.isEmpty { message = "Tap to retry" }
     }
-
-    private func messageLines(_ message: String, width: CGFloat) -> [String] {
-        atlas.wrapLines(text: message, role: .regular, sizePt: zoom(15), maxWidthPt: width - 48).map(\.text)
-    }
-
-    private func messageHeight(_ lines: Int) -> CGFloat { max(160, 60 + CGFloat(lines) * zoom(22) + 30) }
 
     func retry() {
+        guard pagingFailed else { return }
         pagingFailed = false
-        if rows.isEmpty { loadNext(path) }
+        message = nil
+        loadNext(next ?? path)
     }
 
     func step(dt: Float, viewportPt: CGSize, safeArea: UIEdgeInsets, now: CFTimeInterval) -> Bool {
-        let wasPreparing = !incoming.isEmpty
+        inset = safeArea.top
+        let wasPreparing = !incoming.isEmpty || incomingProfile != nil
         prepareRows()
-        let messageRoom = message.map { messageHeight(messageLines($0, width: viewportPt.width).count) } ?? 0
+        let messageRoom: CGFloat = message == nil ? 0 : 160
         let size = CGSize(width: viewportPt.width, height: safeArea.top + contentHeight + messageRoom + safeArea.bottom)
         if scrollView.contentSize != size { scrollView.contentSize = size }
         let remaining = size.height - viewportPt.height - scrollView.contentOffset.y
         if let next, !pagingFailed, incoming.isEmpty, remaining < viewportPt.height * 4 { loadNext(next) }
         return stepSelection(now) || wasPreparing || scrollView.isTracking || scrollView.isDecelerating
     }
-
-    var open: (Story) -> Void = { _ in }
-    var logIn: () -> Void = {}
-    var showAccount: () -> Void = {}
 
     // MARK: Selection
 
@@ -172,28 +250,69 @@ final class HomeScreen: CanvasPage {
         return true
     }
 
+    private func index(_ id: String, _ prefix: String) -> Int? {
+        guard id.hasPrefix(prefix + ".") else { return nil }
+        return Int(id.dropFirst(prefix.count + 1))
+    }
+
+    func scrollCode(_ block: CodeBlock, to offset: CGFloat) { shifts[block.id, default: [:]][block.index] = offset }
+
+    private func shifts(_ id: String, _ ink: Ink) -> [CGFloat] { ink.codes.indices.map { shifts[id]?[$0] ?? 0 } }
+
+    func selectable(_ id: String) -> Selectable? {
+        guard let i = index(id, "row"), rows.indices.contains(i), case .comment(let c) = rows[i].row.body, !c.body.codes.isEmpty else { return nil }
+        let y = inset + rows[i].y + rows[i].row.commentTop + c.headingHeight + CommentLayout.gap
+        return Selectable(frame: CGRect(x: 0, y: y, width: scrollView.bounds.width, height: c.bodyHeight), ink: c.body, shifts: shifts(id, c.body),
+                          text: { ThreadLayout.text(c.comment.markdown, story: false, x: c.contentX, width: c.right - c.contentX, zoom: c.zoom) })
+    }
+
     func browsed(_ id: String) {
-        if let i = Int(id.dropFirst(6)), i < rows.count { Visited.insert(rows[i].row.id) }
+        if let i = index(id, "row"), i < rows.count, case .story(let row) = rows[i].row.body { Visited.insert(row.id) }
     }
 
     func handleTap(id: String, pointPt: CGPoint) {
-        if id == "login" { return logIn() }
-        if id == "account" { return showAccount() }
-        guard id.hasPrefix("story."), let i = Int(id.dropFirst(6)), i < rows.count else { return retry() }
-        selected = rows[i].row.id
-        reselect()
-        open(rows[i].row.story)
+        switch id {
+        case "login": return logIn()
+        case "account": return showAccount()
+        case "community": return tab(tabs[0])
+        case "retry": return retry()
+        case "more":
+            if let next { loadNext(next) }
+            return
+        default: break
+        }
+        if let n = index(id, "tab"), n < tabs.count { return tab(tabs[n]) }
+        if let n = index(id, "ptab"), let profile, n < profile.tabs.count { return tab(profile.tabs[n].path) }
+        if let url = links[id] { return go(url) }
+        guard let i = index(id, "row"), i < rows.count else { return }
+        switch rows[i].row.body {
+        case .story:
+            selected = rows[i].row.key
+            reselect()
+        case .comment(let row):
+            guard row.comment.source?.storyID != nil else { return }
+        }
+        open(rows[i].row.item)
     }
 
     func menu(for id: String) -> Menu? {
-        guard id.hasPrefix("story."), let i = Int(id.dropFirst(6)), i < rows.count else { return nil }
-        let story = rows[i].row.story, link = CanvasViewController.item(story.id)
-        return Menu(items: [.open] + (story.url.flatMap(URL.init(string:)).map { [.browse($0)] } ?? []) + [.copyLink(link), .share(link)])
+        if let url = links[id] { return Menu(items: [.opener(id, url), .copyLink(url), .share(url)]) }
+        guard let i = index(id, "row"), i < rows.count else { return nil }
+        switch rows[i].row.body {
+        case .story(let row):
+            let story = row.story, link = Site.item(story.id)
+            return Menu(items: [.open] + (story.url.flatMap(URL.init(string:)).map { [.browse($0)] } ?? []) + [.copyLink(link), .share(link)])
+        case .comment(let row):
+            let text: [Menu.Item] = row.live ? [.copyText(row.body.plain.trimmingCharacters(in: .whitespacesAndNewlines))] : []
+            let link = row.comment.source?.storyID.map { Site.comment(row.id, story: $0) }
+            guard let link else { return text.isEmpty ? nil : Menu(items: text) }
+            return Menu(items: [.open] + text + [.copyLink(link), .share(link)])
+        }
     }
 
     func buildScene(ctx: RenderContext, viewportPt: CGSize, safeArea: UIEdgeInsets, scale: Float, isLightMode: Bool, activeTouchPt: CGPoint?, pressedID: String?) {
         draw(ctx, viewportPt, top: safeArea.top - scrollView.contentOffset.y, isLightMode: isLightMode, pressedID: pressedID)
-        let offset = scrollView.contentOffset.y, past = Float(min(1, max(0, (offset - Self.headerHeight) / 30)))
+        let offset = scrollView.contentOffset.y, past = Float(min(1, max(0, (offset - toolbarHeight) / 30)))
         Masthead.edge(ctx, safeArea: safeArea, offset: offset, tint: Theme.night + (ctx.clearColor - Theme.night) * past)
     }
 
@@ -202,27 +321,44 @@ final class HomeScreen: CanvasPage {
         let width = viewportPt.width
         ctx.clearColor = pen.theme.paper
         if top > 0 { pen.fill(CGRect(x: 0, y: 0, width: width, height: top), Theme.night) }
-        if top + Self.headerHeight > 0 { pen.toolbar(width: width, y: top, selected: path == "/" ? 0 : path == "/new" ? 1 : nil) }
+        if top + toolbarHeight > -pen.margin { pen.toolbar(width: width, y: top, selected: selectedTab, zoom: zoom, community: community) }
+        if let profile, top + headerHeight > -pen.margin { draw(profile, pen, width, top + toolbarHeight) }
 
         for i in firstVisible(at: -top - pen.margin)..<rows.count {
             let (y, row) = rows[i]
             if y + top > viewportPt.height + pen.margin { break }
-            let rect = CGRect(x: 0, y: y + top, width: width, height: row.height), id = "story.\(i)", isVisited = Visited.contains(row.id)
-            draw(row, pen, width, y + top, isVisited: isVisited)
-            if row.id == selected, pressedID != id { pen.highlight(rect, strength: Float(strength)) }
-            pen.hit(id, rect, label: row.label, value: isVisited ? "visited" : nil, radius: 0)
+            let rect = CGRect(x: 0, y: y + top, width: width, height: row.height), id = "row.\(i)"
+            switch row.body {
+            case .story(let story):
+                let isVisited = Visited.contains(story.id), author = story.story.author
+                draw(story, pen, width, y + top, isVisited: isVisited)
+                pen.hit(id, rect, label: row.label, value: isVisited ? "visited" : nil, radius: 0)
+                if let rect = story.author { link("author.\(i)", Site.profile(author.name), rect.offsetBy(dx: 0, dy: y + top), label: author.name, pen) }
+                if let rect = story.tag, let name = story.story.community { link("tag.\(i)", Site.community(name), rect.offsetBy(dx: 0, dy: y + top), label: "/" + name, pen) }
+            case .comment(let comment):
+                draw(comment, row, i, pen, width, y + top)
+                let opens = comment.comment.source?.storyID != nil
+                pen.hit(id, rect, role: opens ? .button : .staticText, label: row.label, isInteractive: opens, radius: 0)
+            }
+            if row.key == selected, pressedID != id { pen.highlight(rect, strength: Float(strength)) }
         }
         if next != nil, !rows.isEmpty {
-            pen.text("More →", x: 25, middle: contentHeight - 25 + top, .mono, 13, pen.theme.active)
+            let label = pagingFailed ? "Tap to retry" : "More →"
+            pen.text(label, x: 25, middle: contentHeight - 25 + top, .mono, zoom.bar(13), pen.theme.active)
+            pen.hit(pagingFailed ? "retry" : "more", CGRect(x: 0, y: bottom + top, width: width, height: Self.pagerHeight),
+                    label: pagingFailed ? "Retry loading more" : "Load more", radius: 0)
         }
         if let message {
-            let lines = messageLines(message, width: width)
-            pen.hit("retry", CGRect(x: 0, y: top + contentHeight, width: width, height: messageHeight(lines.count)), label: message)
-            for (i, line) in lines.enumerated() {
-                let x = (width - atlas.measureWidth(text: line, role: .regular, sizePt: zoom(15))) / 2
-                pen.text(line, x: x, middle: top + contentHeight + 60 + CGFloat(i) * zoom(22), .regular, zoom(15), pen.theme.muted)
-            }
+            let rect = CGRect(x: 0, y: top + contentHeight, width: width, height: 160)
+            pen.hit("retry", rect, role: pagingFailed ? .button : .staticText, label: message, isInteractive: pagingFailed)
+            let size = zoom.bar(15), w = atlas.measureWidth(text: message, role: .monoMedium, sizePt: size)
+            pen.text(message, x: (width - w) / 2, middle: rect.midY, .monoMedium, size, pen.theme.muted)
         }
+    }
+
+    private func link(_ id: String, _ url: URL, _ rect: CGRect, label: String, _ pen: Pen, z: Int = 1) {
+        links[id] = url
+        pen.hit(id, rect, role: .link, label: label, z: z, radius: 4)
     }
 
     private func firstVisible(at offset: CGFloat) -> Int {
@@ -232,6 +368,40 @@ final class HomeScreen: CanvasPage {
             if rows[middle].y + rows[middle].row.height <= offset { low = middle + 1 } else { high = middle }
         }
         return low
+    }
+
+    private func draw(_ header: ProfileHeader, _ pen: Pen, _ width: CGFloat, _ y: CGFloat) {
+        let theme = pen.theme, zoom = header.zoom
+        pen.fill(CGRect(x: 0, y: y, width: width, height: header.height - 1), theme.tint)
+        pen.fill(CGRect(x: 0, y: y + header.bar, width: width, height: 1), theme.line)
+        pen.fill(CGRect(x: 0, y: y + header.height - 1, width: width, height: 1), theme.line)
+        if let avatar = header.avatar { pen.image(avatar, header.side, at: CGPoint(x: 14 + header.side / 2, y: y + 17 + header.side / 2)) }
+        pen.ink(header.ink, dy: y)
+        if let coin = header.coin { pen.image("coin", zoom.icon(16), at: CGPoint(x: coin.x, y: y + coin.y)) }
+        if let external = header.external { pen.icon(.external, zoom.icon(16), at: CGPoint(x: external.x, y: y + external.y), theme.active) }
+        for tab in header.tabs where tab.current {
+            let w = tab.rect.width - 12
+            pen.fill(CGRect(x: tab.rect.minX + 6, y: y + tab.rect.midY + zoom.bar(5) + 4, width: w, height: 1), theme.ink)
+        }
+        pen.hit("profile", CGRect(x: 0, y: y, width: width, height: header.bar), role: .heading, label: header.label, isInteractive: false)
+        if let bio = header.bio, let text = header.profile.bio { pen.hit("bio", bio.offsetBy(dx: 0, dy: y), role: .staticText, label: text, isInteractive: false) }
+        for link in header.ink.links { self.link("plink.\(link.id)", link.url, link.rect.offsetBy(dx: 0, dy: y), label: link.label, pen) }
+        for (n, tab) in header.tabs.enumerated() {
+            pen.hit("ptab.\(n)", tab.rect.offsetBy(dx: 0, dy: y), role: .tab, label: tab.title, radius: 0, isSelected: tab.current)
+        }
+    }
+
+    private func draw(_ c: CommentLayout, _ row: FeedRow, _ i: Int, _ pen: Pen, _ width: CGFloat, _ y: CGFloat) {
+        pen.fill(CGRect(x: 0, y: y + row.height - 1, width: width, height: 1), pen.theme.line)
+        pen.ink(row.source, dy: y)
+        for source in row.source.links { link("source.\(i)", source.url, source.rect.offsetBy(dx: 0, dy: y), label: source.label, pen) }
+        let top = y + row.commentTop
+        pen.commentHead(c, top: top)
+        if let rect = c.author, let name = c.comment.author?.name { link("author.\(i)", Site.profile(name), rect.offsetBy(dx: 0, dy: top), label: name, pen) }
+        let bodyTop = top + c.headingHeight + CommentLayout.gap
+        pen.ink(c.body, dy: bodyTop, shifts: shifts("row.\(i)", c.body))
+        for body in c.body.links { link("link.\(i).\(body.id)", body.url, body.rect.offsetBy(dx: 0, dy: bodyTop), label: body.label, pen, z: 2) }
+        if c.live { pen.commentFooter(c, top: bodyTop + c.bodyHeight, share: false) }
     }
 
     private func draw(_ row: StoryRow, _ pen: Pen, _ width: CGFloat, _ y: CGFloat, isVisited: Bool) {
@@ -290,9 +460,9 @@ struct Pen {
     }
 
     func hit(_ id: String, _ rect: CGRect, role: AXRole = .button, label: String = "", value: String? = nil, z: Int = 0,
-             isInteractive: Bool = true, highlights: Bool = true, radius: Float = 6, tint: Color? = nil) {
+             isInteractive: Bool = true, highlights: Bool = true, radius: Float = 6, tint: Color? = nil, isSelected: Bool = false) {
         ctx.registerHit(HitRegion(id: id, rectPt: rect, clipRectPt: clip, zOrder: z, role: role, label: label, value: value,
-                                  isEnabled: alpha > 0.5, isInteractive: isInteractive))
+                                  isSelected: isSelected, isEnabled: alpha > 0.5, isInteractive: isInteractive))
         if isInteractive, highlights, pressed == id { highlight(rect, radius: radius, tint: tint) }
     }
 
@@ -353,9 +523,11 @@ extension Pen {
         hit("account", CGRect(x: x - 6, y: y, width: width - x + 6, height: 39), label: account.name, value: "\(balance) streetcred", radius: 0, tint: Theme.nightText)
     }
 
-    func toolbar(width: CGFloat, y: CGFloat, selected: Int?) {
+    static func toolbarHeight(community: Bool) -> CGFloat { community ? 123 : 79 }
+
+    func toolbar(width: CGFloat, y: CGFloat, selected: Int?, zoom: Zoom, community: (name: String, mark: (rects: [CGRect], width: Int))? = nil) {
         let pen = self, atlas = ctx.atlas
-        pen.fill(CGRect(x: 0, y: y, width: width, height: 79), Theme.night)
+        pen.fill(CGRect(x: 0, y: y, width: width, height: Pen.toolbarHeight(community: community != nil)), Theme.night)
         pen.fill(CGRect(x: 0, y: y + 39, width: width, height: 1), Theme.nightLine)
 
         pen.icon(.search, 18, at: CGPoint(x: 27, y: y + 19.5), Theme.nightText)
@@ -372,12 +544,32 @@ extension Pen {
         case .member(let account): pen.account(account, width: width, y: y)
         }
 
+        var tabs = y + 40
+        if let community {
+            pen.fill(CGRect(x: 0, y: tabs, width: width, height: 43), Theme.banner)
+            pen.fill(CGRect(x: 0, y: tabs + 43, width: width, height: 1), Theme.bannerLine)
+            let unit = min(3, (width - 28) / CGFloat(community.mark.width)), top = tabs + 10 + (27 - unit * 9) / 2
+            func run(_ r: CGRect, _ color: Color, dy: CGFloat = 0) {
+                pen.fill(CGRect(x: 14 + r.minX * unit, y: top + dy + r.minY * unit, width: r.width * unit, height: unit), color)
+            }
+            for r in Wordmark.slash + community.mark.rects { run(r, Theme.bannerShadow, dy: 3) }
+            for r in Wordmark.slash { run(r, Theme.bannerActive) }
+            for r in community.mark.rects { run(r, Theme.bannerText) }
+            pen.hit("community", CGRect(x: 8, y: tabs, width: CGFloat(community.mark.width) * unit + 12, height: 43), role: .link,
+                    label: "/" + community.name, radius: 0, tint: Theme.nightText)
+            tabs += 44
+        }
+
         var x: CGFloat = 13
-        let gap = min(26, max(9, width / 4 - 71))
+        let size = min(zoom.icon(13), (width - 48) / 16)
+        let advance = atlas.measureWidth(text: "0", role: .monoMedium, sizePt: size)
+        let gap = min(26, (width - 26 - 25 * advance) / 3)
         for (i, tab) in ["Top", "New", "Comments", "Communities"].enumerated() {
-            let w = atlas.measureWidth(text: tab, role: .monoMedium, sizePt: 13)
-            pen.text(tab, x: x, middle: y + 59.5, .monoMedium, 13, i == selected ? Theme.sun : Theme.nightText)
-            if i == selected { pen.fill(CGRect(x: x, y: y + 76, width: w, height: 3), Theme.sun) }
+            let w = CGFloat(tab.utf8.count) * advance
+            if community != nil, i == 3 { pen.fill(CGRect(x: x - gap / 2, y: tabs + 12.5, width: 1, height: 14), Theme.tabDivider) }
+            pen.text(tab, x: x, middle: tabs + 19.5, .monoMedium, size, i == selected ? Theme.sun : Theme.nightText)
+            if i == selected { pen.fill(CGRect(x: x, y: tabs + 36, width: w, height: 3), Theme.sun) }
+            pen.hit("tab.\(i)", CGRect(x: x - gap / 2, y: tabs, width: w + gap, height: 39), role: .tab, label: tab, radius: 0, tint: Theme.nightText, isSelected: i == selected)
             x += w + gap
         }
     }

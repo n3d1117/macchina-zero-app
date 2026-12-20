@@ -5,7 +5,7 @@ import ZeroKitIOS
 final class HomeViewController: CanvasViewController {
     private lazy var screen = HomeScreen(path: path, atlas: canvas.renderContext.atlas, scale: traitCollection.displayScale, zoom: Zoom(traitCollection), scrollView: scrollView)
     private let client = MZClient()
-    private let path: String
+    private var path: String
     private var loading: Task<Void, Never>?
     private var refitting: Task<Void, Never>?
     private var hasAppeared = false
@@ -17,25 +17,33 @@ final class HomeViewController: CanvasViewController {
 
     required init?(coder: NSCoder) { fatalError() }
 
+    override var address: String? { path }
+
+    private var name: String {
+        switch path {
+        case "/": "Top"
+        case "/new": "New"
+        case "/comments": "Comments"
+        default: path.split(separator: "?").first.map { $0.hasPrefix("/s/") ? "/" + $0.dropFirst(3) : String($0.dropFirst(3)) } ?? path
+        }
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         canvas.controller = screen
-        title = path == "/" ? "Top" : path == "/new" ? "New" : path.split(separator: "/").last.map(String.init)
+        title = name
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: HomeViewController, _) in self.refit() }
         screen.loadNext = { [weak self] path in self?.load(path) }
-        screen.logIn = { [weak self] in self?.present(UINavigationController(rootViewController: LoginViewController()), animated: true) }
+        screen.logIn = { [weak self] in self?.logIn() }
         screen.showAccount = { [weak self] in self?.showAccount() }
-        screen.open = { [weak self] story in self?.navigationController?.pushViewController(ThreadViewController(story: story), animated: true) }
-    }
-
-    private func showAccount() {
-        guard case .member(let account) = Session.shared.state else { return }
-        let sheet = UIAlertController(title: account.name, message: "\(account.balance) streetcred", preferredStyle: .actionSheet)
-        sheet.addAction(UIAlertAction(title: "Log Out", style: .destructive) { _ in Session.shared.logOut() })
-        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        sheet.popoverPresentationController?.sourceView = view
-        sheet.popoverPresentationController?.sourceRect = canvas.lastScene?.hitRegions.first { $0.id == "account" }?.rectPt ?? view.bounds
-        present(sheet, animated: true)
+        screen.open = { [weak self] item in
+            switch item {
+            case .story(let story): self?.navigationController?.pushViewController(ThreadViewController(story: story), animated: true)
+            case .comment(let comment): if let story = comment.source?.storyID { self?.open(Site.comment(comment.id, story: story)) }
+            }
+        }
+        screen.go = { [weak self] url in self?.open(url) }
+        screen.tab = { [weak self] path in self?.select(path) }
     }
 
     override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -60,38 +68,77 @@ final class HomeViewController: CanvasViewController {
         load(path)
     }
 
+    private func select(_ target: String) {
+        guard target != path, path.hasPrefix("/u/"), target.split(separator: "?").first == path.split(separator: "?").first,
+              let profile = screen.profileModel else { return switchTab(target) }
+        cancelOpening()
+        loading?.cancel()
+        loading = nil
+        path = target
+        let width = view.bounds.width, scale = traitCollection.displayScale, zoom = screen.zoom
+        loading = Task {
+            let header = await HomeScreen.layout([], profile: profile, path: target, width: width, scale: scale, zoom: zoom).profile
+            guard !Task.isCancelled, let header else { return }
+            screen.show(target, profile: header)
+            loading = nil
+            canvas.requestRender()
+            load(target)
+        }
+    }
+
     private func refit() {
         screen.zoom = Zoom(traitCollection)
-        guard refitting == nil, !screen.stale(screen.zoom).isEmpty else { return }
+        let first = screen.stale(screen.zoom)
+        guard refitting == nil, !first.items.isEmpty || first.profile != nil else { return }
         let width = view.bounds.width, scale = traitCollection.displayScale
         refitting = Task {
             while true {
-                let zoom = screen.zoom, stale = screen.stale(zoom)
-                if stale.isEmpty { break }
-                screen.replace(await HomeScreen.layout(stale, width: width, scale: scale, zoom: zoom))
+                let zoom = screen.zoom, stale = screen.stale(zoom), path = path
+                if stale.items.isEmpty, stale.profile == nil { break }
+                let fresh = await HomeScreen.layout(stale.items, profile: stale.profile, path: path, width: width, scale: scale, zoom: zoom)
+                guard path == self.path else { continue }
+                screen.replace(fresh.rows, profile: fresh.profile)
             }
             refitting = nil
             canvas.requestRender()
         }
     }
 
-    private func load(_ path: String) {
+    private func load(_ next: String) {
         guard loading == nil else { return }
-        let width = view.bounds.width, scale = traitCollection.displayScale, epoch = Session.shared.epoch
+        let width = view.bounds.width, scale = traitCollection.displayScale, epoch = Session.shared.epoch, path = path
         loading = Task {
             do {
-                let page = try await client.feed(path) { [weak self] html in
+                let viewer: @Sendable (Data) -> Void = { html in
                     if let viewer = try? MZParser.viewer(html) { Task { @MainActor in Session.shared.receive(viewer, from: epoch) } }
-                    if path == "/" { Task { @MainActor in (self?.navigationController as? Navigation)?.masthead.refresh(html) } }
                 }
-                let stories = page.items.compactMap { if case .story(let story) = $0 { story } else { nil } }
-                screen.append(await HomeScreen.layout(stories, width: width, scale: scale, zoom: screen.zoom), next: page.next)
+                let page: FeedPage, profile: Profile?
+                if path.hasPrefix("/u/") {
+                    let data = try await client.load(next)
+                    (page, profile) = try await Self.profile(data, viewer: viewer)
+                } else {
+                    page = try await client.feed(next) { [weak self] html in
+                        viewer(html)
+                        if next == "/" { Task { @MainActor in (self?.navigationController as? Navigation)?.masthead.refresh(html) } }
+                    }
+                    profile = nil
+                }
+                let fresh = await HomeScreen.layout(page.items, profile: profile, path: path, width: width, scale: scale, zoom: screen.zoom)
+                guard !Task.isCancelled else { return }
+                screen.append(fresh.rows, profile: fresh.profile, next: page.next)
                 refit()
             } catch {
+                guard !Task.isCancelled else { return }
                 screen.fail()
             }
             loading = nil
             canvas.requestRender()
         }
+    }
+
+    @concurrent private static func profile(_ data: Data, viewer: @Sendable (Data) -> Void) async throws -> (FeedPage, Profile?) {
+        viewer(data)
+        let page = try MZParser.profile(data)
+        return (page.feed, page.profile)
     }
 }

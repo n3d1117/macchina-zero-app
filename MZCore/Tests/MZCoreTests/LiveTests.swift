@@ -59,6 +59,19 @@ struct LiveTests {
         #expect(comments > 0)
     }
 
+    @Test func newestThread() async throws {
+        let story = try #require(try await client.feed("/").stories.max { $0.commentCount < $1.commentCount })
+        var comments: [MZCore.Comment] = []
+        try await client.thread(story.id, newest: true) { update in
+            if case .comments(let c) = update { comments += c }
+        }
+        try #require(comments.count > 1)
+        #expect(comments.allSatisfy { $0.depth == 0 })
+        #expect(comments.contains { $0.parentID != nil })
+        let times = comments.compactMap(\.time)
+        #expect(times == times.sorted(by: >))
+    }
+
     @Test func profile() async throws {
         let page = try await client.profile("/u/antirez")
         #expect(page.profile.author.name == "antirez")
@@ -71,6 +84,22 @@ struct LiveTests {
         let page = try await client.communities()
         #expect(page.communities.isEmpty == false)
         #expect(page.communities.allSatisfy { $0.postCount > 0 })
+        #expect(page.votesRequired.map { $0 > 1 } == true)
+        #expect(page.proposals.allSatisfy { $0.votesRequired == page.votesRequired && $0.votes > 0 })
+    }
+
+    @Test(arguments: ["/u/antirez?show=stories", "/u/antirez?show=comments"])
+    func profileTabs(path: String) async throws {
+        let feed = try await client.profile(path).feed
+        #expect(path.hasSuffix("stories") ? feed.comments.isEmpty : feed.stories.isEmpty)
+        if path.hasSuffix("comments") { #expect(feed.next == "/u/antirez?page=2&show=comments") }
+    }
+
+    @Test(arguments: ["/s/ai", "/s/ai?show=new", "/s/ai?show=comments"])
+    func communityFeeds(path: String) async throws {
+        let page = try await client.feed(path)
+        #expect(page.items.isEmpty == false)
+        #expect(path.hasSuffix("comments") ? page.stories.isEmpty : page.stories.allSatisfy { $0.community == nil || $0.community == "ai" })
     }
 
     private func unknownTags(in html: Data) -> Set<String> {

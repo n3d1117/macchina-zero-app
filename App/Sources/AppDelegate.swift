@@ -37,7 +37,10 @@ final class Navigation: UINavigationController, UIGestureRecognizerDelegate, UIN
         Session.shared.start(isReading: { [weak self] in !(self?.presentedViewController is SFSafariViewController) && UIApplication.shared.applicationState != .background }) { [weak self] in
             guard let self else { return }
             masthead.canvas.requestRender()
-            for case let page as CanvasViewController in viewControllers { page.canvas.requestRender() }
+            for case let page as CanvasViewController in viewControllers {
+                (page as? CommunitiesViewController)?.sessionChanged()
+                page.canvas.requestRender()
+            }
         }
         NotificationCenter.default.addObserver(self, selector: #selector(returned), name: UIApplication.willEnterForegroundNotification, object: nil)
     }

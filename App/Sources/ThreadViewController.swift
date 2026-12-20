@@ -5,15 +5,17 @@ import ZeroKitIOS
 final class ThreadViewController: CanvasViewController {
     private let story: Story
     private let comment: Int?
+    private let newest: Bool
     private var screen: ThreadScreen?
     override var subtitle: String? { story.author.name }
     private var producer: Task<Void, Never>?
     private var consumer: Task<Void, Never>?
     private var refitting: Task<Void, Never>?
 
-    init(story: Story, comment: Int? = nil) {
+    init(story: Story, comment: Int? = nil, newest: Bool = false) {
         self.story = story
         self.comment = comment
+        self.newest = newest
         super.init(nibName: nil, bundle: nil)
         title = story.title
     }
@@ -42,13 +44,16 @@ final class ThreadViewController: CanvasViewController {
     override func viewIsAppearing(_ animated: Bool) {
         super.viewIsAppearing(animated)
         guard screen == nil else { return }
-        let screen = ThreadScreen(story: story, atlas: canvas.renderContext.atlas, scale: traitCollection.displayScale, zoom: Zoom(traitCollection), width: view.bounds.width, scrollView: scrollView)
+        let screen = ThreadScreen(story: story, newest: newest, atlas: canvas.renderContext.atlas, scale: traitCollection.displayScale, zoom: Zoom(traitCollection), width: view.bounds.width, scrollView: scrollView)
         screen.perform = { [weak self] action in
             switch action {
             case .open(let url): self?.open(url)
             }
         }
         screen.retry = { [weak self] in self?.load() }
+        screen.tab = { [weak self] path in self?.switchTab(path) }
+        screen.logIn = { [weak self] in self?.logIn() }
+        screen.showAccount = { [weak self] in self?.showAccount() }
         screen.layoutChanged = { [weak self] in self?.layoutChanged() }
         if let comment { screen.jump(to: comment) }
         self.screen = screen
@@ -56,9 +61,9 @@ final class ThreadViewController: CanvasViewController {
         load()
     }
 
-    override func showInPlace(_ id: Int, comment: Int?) -> Bool {
+    override func showInPlace(_ id: Int, comment: Int?, newest: Bool) -> Bool {
         guard id == story.id, let screen else { return false }
-        screen.jump(to: comment)
+        screen.sort(newest, jump: comment)
         canvas.requestRender()
         return true
     }
@@ -90,11 +95,11 @@ final class ThreadViewController: CanvasViewController {
         refitting?.cancel()
         refitting = nil
         let (stream, continuation) = AsyncStream.makeStream(of: ThreadBatch.self)
-        let id = story.id, width = view.bounds.width, scale = traitCollection.displayScale, zoom = Zoom(traitCollection), now = Int(Date().timeIntervalSince1970), epoch = Session.shared.epoch
-        producer = Task.detached { await Self.produce(id: id, width: width, scale: scale, zoom: zoom, now: now, epoch: epoch, into: continuation) }
+        let id = story.id, newest = screen?.newest ?? false, width = view.bounds.width, scale = traitCollection.displayScale, zoom = Zoom(traitCollection), now = Int(Date().timeIntervalSince1970), epoch = Session.shared.epoch
+        producer = Task.detached { await Self.produce(id: id, newest: newest, width: width, scale: scale, zoom: zoom, now: now, epoch: epoch, into: continuation) }
         consumer = Task { [weak self] in
             for await batch in stream {
-                guard let self, let screen else { return }
+                guard let self, let screen, !Task.isCancelled else { return }
                 screen.receive(batch)
                 if !screen.fits(batch) { refit() }
                 canvas.requestRender()
@@ -102,10 +107,10 @@ final class ThreadViewController: CanvasViewController {
         }
     }
 
-    private nonisolated static func produce(id: Int, width: CGFloat, scale: CGFloat, zoom: Zoom, now: Int, epoch: Int, into continuation: AsyncStream<ThreadBatch>.Continuation) async {
+    private nonisolated static func produce(id: Int, newest: Bool, width: CGFloat, scale: CGFloat, zoom: Zoom, now: Int, epoch: Int, into continuation: AsyncStream<ThreadBatch>.Continuation) async {
         var layout = ThreadLayout(width: width, scale: scale, zoom: zoom, now: now)
         do {
-            try await MZClient().thread(id, isolation: nil) { update in
+            try await MZClient().thread(id, newest: newest, isolation: nil) { update in
                 switch update {
                 case .header(let header):
                     continuation.yield(.body(layout.body(header.markdown), count: header.commentCount))

@@ -18,7 +18,7 @@ nonisolated struct LeadBody {
 }
 
 nonisolated struct Ink {
-    enum Fill { case tint, border, active }
+    enum Fill { case tint, border, active, line, highlight }
 
     struct Box {
         var rect: CGRect
@@ -227,6 +227,7 @@ nonisolated struct CommentLayout {
     var heading = Ink()
     var headingHeight: CGFloat = 0
     var parent: (rect: CGRect, id: Int)?
+    var author: CGRect?
     var body = Ink()
     var bodyHeight: CGFloat = 0
     var reactions: [Badge] = []
@@ -260,6 +261,11 @@ nonisolated struct ThreadLayout {
         var flow = Flow(zoom)
         flow.blocks(Markdown.parse(markdown, story: true), x: 14, width: width - 28)
         return LeadBody(markdown: markdown, zoom: zoom, ink: flow.ink, height: flow.y)
+    }
+
+    private static func replyName(_ source: Comment.Source) -> String? {
+        guard source.title.hasPrefix("↳ "), let end = source.title.range(of: " · ") else { return nil }
+        return String(source.title[source.title.index(source.title.startIndex, offsetBy: 2)..<end.lowerBound])
     }
 
     mutating func comments(_ comments: [Comment]) -> [CommentLayout] {
@@ -340,7 +346,7 @@ nonisolated struct ThreadLayout {
         if c.status == .live, let author = c.author {
             var pieces = [Piece(kind: .avatar, width: side), text(author.name, .bold, .ink, beside: side + 6 + (author.isModerator ? badge + 6 : 0))]
             if author.isModerator { pieces.append(Piece(kind: .badge, width: badge)) }
-            groups.append((pieces, 6, 0))
+            groups.append((pieces, 6, author.isAnonymous ? 0 : 3))
             if c.isOriginalPoster { groups.append(([text("OP", .mono, .active)], 0, 0)) }
         } else {
             let label = switch c.status {
@@ -350,7 +356,7 @@ nonisolated struct ThreadLayout {
             }
             groups.append(([Piece(kind: .avatar, width: side), text(label, .bold, .muted, beside: side + 6)], 6, 0))
         }
-        if let parent = c.parentID, let name = names[parent] {
+        if let parent = c.parentID, let name = names[parent] ?? c.source.flatMap(Self.replyName) {
             groups.append(([text("↩\u{FE0E}", .medium, .active), text(name, .medium, .active, beside: zoom(16) + 3)], 3, 1))
         }
         var links: [Piece] = []
@@ -397,6 +403,7 @@ nonisolated struct ThreadLayout {
                     x += piece.width
                 }
                 if groups[g].tag == 1, let parent = c.parentID { row.parent = (CGRect(x: start - 4, y: middle - reach, width: x - start + 8, height: reach * 2), parent) }
+                if groups[g].tag == 3 { row.author = CGRect(x: start - 4, y: top, width: x - start + 8, height: height) }
             }
             top += height + 2
         }

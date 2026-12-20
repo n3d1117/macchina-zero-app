@@ -161,6 +161,11 @@ struct PageParser {
             }
             s.pos = end
         }
+        page.next = try pager().next
+        var rules = s
+        if rules.skip("Opening a community takes <strong>") {
+            page.votesRequired = try rules.integer()
+        }
         while s.skip("<div class=\"proposal\">") {
             try s.require("<a href=\"/s/")
             let name = s.text(try s.take(until: "\""))
@@ -174,7 +179,6 @@ struct PageParser {
             guard let expires = s.date(try s.take(until: "\"")) else { throw .missing("expiry", offset: s.pos) }
             page.proposals.append(Proposal(name: name, creator: creator, votes: votes, votesRequired: required, expires: expires))
         }
-        page.next = try pager().next
         return page
     }
 
@@ -236,12 +240,13 @@ struct PageParser {
         try a.require("id=\"c")
         let id = try a.integer()
         guard let row = a.find("<div class=\"comment-row\">", from: a.pos) else { throw .missing("comment-row", offset: a.pos) }
-        var source: Comment.Source?
+        var source: Comment.Source?, replyTo: Int?
         if let link = a.find("<a class=\"source\" href=\"", from: a.pos, to: row) {
             a.pos = link + 24
             let href = try a.take(until: "\"")
             var h = s.slice(href.lowerBound, href.upperBound)
             let story = h.skip("/item/") ? try? h.integer() : nil
+            if h.skip("#c") { replyTo = try? h.integer() }
             try a.require(">")
             source = .init(storyID: story, title: s.text(try a.take(until: "</a>")))
         }
@@ -262,7 +267,7 @@ struct PageParser {
         let text = try a.take(until: "</div>")
         s.pos = a.pos
         ancestors.removeSubrange(min(depth, ancestors.count)...)
-        let parent = ancestors.last
+        let parent = ancestors.last ?? replyTo
         ancestors.append(id)
         var comment = Comment(id: id, parentID: parent, depth: depth, status: .live, author: by, isOriginalPoster: original, isEdited: edited,
                               score: score, time: time, markdown: "", reactions: [], source: source)

@@ -16,7 +16,7 @@ Compared to the website, the app adds:
 - Tap anywhere on a comment to collapse it
 - Long-press a post, comment or link to copy, share or open it
 - Swipe back from anywhere on the screen
-- Links to other posts and comments open right in the app
+- Links to posts, comments, profiles and communities open right in the app
 - Dynamic Type and VoiceOver support
 - Automatic light/dark theme
 

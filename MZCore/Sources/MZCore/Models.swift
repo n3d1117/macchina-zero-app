@@ -115,6 +115,8 @@ public struct Proposal: Sendable, Hashable {
 public struct CommunitiesPage: Sendable, Hashable {
     public var communities: [Community]
     public var proposals: [Proposal]
+    /// From the founding rules, which the site shows even with no open proposals.
+    public var votesRequired: Int?
     public var next: String?
 }
 

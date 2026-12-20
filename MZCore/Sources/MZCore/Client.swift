@@ -27,7 +27,7 @@ public struct MZClient: Sendable {
     }
 
     public func profile(_ path: String) async throws -> ProfilePage { try MZParser.profile(try await load(path)) }
-    public func communities() async throws -> CommunitiesPage { try MZParser.communities(try await load("/communities")) }
+    public func communities(_ path: String = "/communities") async throws -> CommunitiesPage { try MZParser.communities(try await load(path)) }
 
     public enum ThreadUpdate: Sendable {
         case header(ThreadHeader)
@@ -36,9 +36,9 @@ public struct MZClient: Sendable {
     }
 
     /// Runs in the caller's task: cancelling it, or throwing from `update`, stops the download.
-    public func thread(_ id: Int, isolation: isolated (any Actor)? = #isolation, update: (ThreadUpdate) throws -> Void) async throws {
+    public func thread(_ id: Int, newest: Bool = false, isolation: isolated (any Actor)? = #isolation, update: (ThreadUpdate) throws -> Void) async throws {
         var parser = ThreadStream(), announced = false
-        for try await chunk in chunks(try request("/item/\(id)")) {
+        for try await chunk in chunks(try request("/item/\(id)" + (newest ? "?show=new" : ""))) {
             let comments = try parser.feed(chunk)
             if !announced, let header = parser.header {
                 announced = true

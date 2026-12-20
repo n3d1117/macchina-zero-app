@@ -59,6 +59,8 @@ nonisolated struct StoryRow {
     private(set) var moderator: CGRect?
     private(set) var avatarCenter = CGPoint.zero
     private(set) var footer: CGFloat?
+    private(set) var author: CGRect?
+    private(set) var tag: CGRect?
     let label: String
     private(set) var height: CGFloat = 0
 
@@ -138,14 +140,15 @@ nonisolated struct StoryRow {
             }
         }
 
-        func add(_ string: String, _ role: FontRole, _ size: CGFloat, _ tone: Tone) {
+        @discardableResult func add(_ string: String, _ role: FontRole, _ size: CGFloat, _ tone: Tone) -> CGRect {
             let size = zoom(size), string = Fonts.fit(string, role, size, in: room), width = Fonts.width(string, role, size)
             fit(width)
             texts.append(Text(string: string, x: x, baseline: baseline, role: role, size: size, tone: tone))
-            x += width + 5
+            defer { x += width + 5 }
+            return CGRect(x: x - 4, y: baseline - zoom(15), width: width + 8, height: zoom(21.2))
         }
 
-        add(story.author.name, .medium, 12, .muted)
+        let name = add(story.author.name, .medium, 12, .muted)
         if story.author.isModerator {
             fit(zoom(28.8))
             let badge = CGRect(x: x + 1, y: baseline - zoom(11.75), width: zoom(27.8), height: zoom(15))
@@ -153,11 +156,12 @@ nonisolated struct StoryRow {
             texts.append(Text(string: "MOD", x: badge.minX + zoom(4.4), baseline: badge.midY + zoom(3.6), role: .monoBold, size: zoom(10), tone: .paper))
             x = badge.maxX + 5
         }
+        if !story.author.isAnonymous { author = CGRect(x: left - 4, y: top, width: side + 8, height: line).union(name).union(moderator?.insetBy(dx: -4, dy: 0) ?? name) }
         add("·", .regular, 12, .muted)
         add(Self.age(from: story.time, to: now), .regular, 12, .muted)
         if let community = story.community {
             add("·", .regular, 12, .muted)
-            add("/" + community, .mono, 11, .active)
+            tag = add("/" + community, .mono, 11, .active)
         }
         if story.isEdited { add("edited", .regular, 12, .muted) }
         return bottom
@@ -169,9 +173,13 @@ nonisolated struct StoryRow {
         case let s where s < 3600: "\(s / 60)m ago"
         case let s where s < 86400: "\(s / 3600)h ago"
         case let s where s < 604_800: "\(s / 86400)d ago"
-        default: Date(timeIntervalSince1970: Double(time)).formatted(
+        default: day(time)
+        }
+    }
+
+    static func day(_ time: Int) -> String {
+        Date(timeIntervalSince1970: Double(time)).formatted(
             Date.VerbatimFormatStyle(format: "\(day: .defaultDigits) \(month: .abbreviated) \(year: .defaultDigits)",
                                      locale: Locale(identifier: "en_US"), timeZone: .gmt, calendar: Calendar(identifier: .gregorian)))
-        }
     }
 }
