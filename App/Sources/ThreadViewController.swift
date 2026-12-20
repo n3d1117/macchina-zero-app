@@ -1,19 +1,14 @@
 import MZCore
-import SafariServices
 import UIKit
 import ZeroKitIOS
 
-final class ThreadViewController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate {
+final class ThreadViewController: CanvasViewController {
     private let story: Story
-    private let canvas = try! ZeroKitIOSCanvasView { name, size, _, scale in
-        MainActor.assumeIsolated { Sprites.rasterize(name, size, scale) }
-    }
-    private let scrollView = UIScrollView()
     private var screen: ThreadScreen?
     private var producer: Task<Void, Never>?
     private var consumer: Task<Void, Never>?
     private var opening: Task<Void, Never>?
-    private var touchedWhileGliding = false
+    private var refitting: Task<Void, Never>?
 
     init(story: Story) {
         self.story = story
@@ -22,10 +17,16 @@ final class ThreadViewController: UIViewController, UIScrollViewDelegate, UIGest
 
     required init?(coder: NSCoder) { fatalError() }
 
-    deinit {
+    isolated deinit {
         producer?.cancel()
         consumer?.cancel()
         opening?.cancel()
+        refitting?.cancel()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        Visited.insert(story.id)
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -33,32 +34,18 @@ final class ThreadViewController: UIViewController, UIScrollViewDelegate, UIGest
         opening?.cancel()
     }
 
-    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
-
-    override func loadView() { view = canvas }
-
     override func viewDidLoad() {
         super.viewDidLoad()
-        scrollView.delegate = self
-        scrollView.alwaysBounceVertical = true
-        scrollView.contentInsetAdjustmentBehavior = .never
-        scrollView.automaticallyAdjustsScrollIndicatorInsets = false
-        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
-        tap.delegate = self
-        scrollView.addGestureRecognizer(tap)
-        view.addSubview(scrollView)
-    }
-
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        scrollView.frame = view.bounds
-        scrollView.verticalScrollIndicatorInsets = view.safeAreaInsets
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: ThreadViewController, _) in
+            self.screen?.resize(Zoom(self.traitCollection))
+            self.refit()
+        }
     }
 
     override func viewIsAppearing(_ animated: Bool) {
         super.viewIsAppearing(animated)
         guard screen == nil else { return }
-        let screen = ThreadScreen(story: story, atlas: canvas.renderContext.atlas, scale: traitCollection.displayScale, width: view.bounds.width, scrollView: scrollView)
+        let screen = ThreadScreen(story: story, atlas: canvas.renderContext.atlas, scale: traitCollection.displayScale, zoom: Zoom(traitCollection), width: view.bounds.width, scrollView: scrollView)
         screen.perform = { [weak self] action in
             switch action {
             case .back: self?.navigationController?.popViewController(animated: true)
@@ -66,24 +53,10 @@ final class ThreadViewController: UIViewController, UIScrollViewDelegate, UIGest
             }
         }
         screen.retry = { [weak self] in self?.load() }
+        screen.layoutChanged = { [weak self] in self?.layoutChanged() }
         self.screen = screen
         canvas.controller = screen
         load()
-    }
-
-    func scrollViewDidScroll(_ scrollView: UIScrollView) { canvas.requestRender() }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        touchedWhileGliding = scrollView.isDecelerating
-        return true
-    }
-
-    @objc private func tapped(_ tap: UITapGestureRecognizer) {
-        guard !touchedWhileGliding else { return }
-        let point = tap.location(in: canvas)
-        guard let id = canvas.lastScene?.hitTest(pointPt: point)?.id else { return }
-        screen?.handleTap(id: id, pointPt: point)
-        canvas.requestRender()
     }
 
     private func open(_ url: URL) {
@@ -101,18 +74,9 @@ final class ThreadViewController: UIViewController, UIScrollViewDelegate, UIGest
         }
     }
 
-    private func browse(_ url: URL) {
-        guard presentedViewController == nil else { return }
-        if ["http", "https"].contains(url.scheme?.lowercased()) {
-            present(SFSafariViewController(url: url), animated: true)
-        } else {
-            UIApplication.shared.open(url)
-        }
-    }
-
     private static func item(_ url: URL) -> Int? {
         guard url.host() == MZClient.site.host(), url.query() == nil, url.fragment() == nil,
-              url.pathComponents.count == 3, url.pathComponents[1] == "item" else { return nil }
+              url.pathComponents.count >= 3, url.pathComponents[1] == "item" else { return nil }
         return Int(url.pathComponents[2])
     }
 
@@ -126,28 +90,52 @@ final class ThreadViewController: UIViewController, UIScrollViewDelegate, UIGest
         return nil
     }
 
+    private func refit() {
+        guard refitting == nil, screen?.stale() != nil else { return }
+        let width = view.bounds.width, scale = traitCollection.displayScale, now = Int(Date().timeIntervalSince1970)
+        refitting = Task { [weak self] in
+            while let screen = self?.screen, let stale = screen.stale() {
+                var layout = ThreadLayout(width: width, scale: scale, zoom: screen.zoom, now: now)
+                layout.names = stale.names
+                let (body, comments) = await Self.refit(stale, layout)
+                if Task.isCancelled { return }
+                screen.replace(body: body, comments: comments)
+            }
+            self?.refitting = nil
+            self?.canvas.requestRender()
+        }
+    }
+
+    @concurrent private static func refit(_ stale: ThreadScreen.Stale, _ layout: ThreadLayout) async -> (LeadBody?, [CommentLayout]) {
+        var layout = layout
+        return (stale.body.map(layout.body), layout.comments(stale.comments))
+    }
+
     private func load() {
         producer?.cancel()
         consumer?.cancel()
+        refitting?.cancel()
+        refitting = nil
         let (stream, continuation) = AsyncStream.makeStream(of: ThreadBatch.self)
-        let id = story.id, width = view.bounds.width, scale = traitCollection.displayScale, now = Int(Date().timeIntervalSince1970)
-        producer = Task.detached { await Self.produce(id: id, width: width, scale: scale, now: now, into: continuation) }
+        let id = story.id, width = view.bounds.width, scale = traitCollection.displayScale, zoom = Zoom(traitCollection), now = Int(Date().timeIntervalSince1970)
+        producer = Task.detached { await Self.produce(id: id, width: width, scale: scale, zoom: zoom, now: now, into: continuation) }
         consumer = Task { [weak self] in
             for await batch in stream {
-                self?.screen?.receive(batch)
-                self?.canvas.requestRender()
+                guard let self, let screen else { return }
+                screen.receive(batch)
+                if !screen.fits(batch) { refit() }
+                canvas.requestRender()
             }
         }
     }
 
-    private nonisolated static func produce(id: Int, width: CGFloat, scale: CGFloat, now: Int, into continuation: AsyncStream<ThreadBatch>.Continuation) async {
-        var layout = ThreadLayout(width: width, scale: scale, now: now)
+    private nonisolated static func produce(id: Int, width: CGFloat, scale: CGFloat, zoom: Zoom, now: Int, into continuation: AsyncStream<ThreadBatch>.Continuation) async {
+        var layout = ThreadLayout(width: width, scale: scale, zoom: zoom, now: now)
         do {
             try await MZClient().thread(id, isolation: nil) { update in
                 switch update {
                 case .header(let header):
-                    let body = layout.body(header.markdown)
-                    continuation.yield(.body(body.ink, body.height, count: header.commentCount))
+                    continuation.yield(.body(layout.body(header.markdown), count: header.commentCount))
                 case .comments(let comments):
                     continuation.yield(.comments(layout.comments(comments)))
                 }

@@ -117,7 +117,19 @@ public final class ZeroKitIOSCanvasView: UIView, UIGestureRecognizerDelegate {
     private var pinchRecognizer: UIPinchGestureRecognizer?
     private var lastPinchScale: CGFloat = 1.0
     private var isPinchActive: Bool = false
-    private var cachedAXElements: [UIAccessibilityElement]?
+    private var axElements: [String: CanvasAccessibilityElement] = [:]
+    private var orderedAXElements: [CanvasAccessibilityElement] = []
+    public var onAccessibilityScroll: (UIAccessibilityScrollDirection) -> Bool = { _ in false }
+    public var onAccessibilityFocus: (CGRect) -> Void = { _ in }
+    public var accessibilityActions: (String) -> [UIAccessibilityCustomAction] = { _ in [] }
+    public var pressedID: String? {
+        get { pressedHitID }
+        set {
+            guard newValue != pressedHitID else { return }
+            pressedHitID = newValue
+            requestRender()
+        }
+    }
     private var cachedAXGeneration: UInt64 = 0
     private var sceneGeneration: UInt64 = 0
 
@@ -232,6 +244,11 @@ public final class ZeroKitIOSCanvasView: UIView, UIGestureRecognizerDelegate {
         updateLink?.requiresContinuousUpdates = true
     }
 
+    public func renderNow() {
+        requestRender()
+        tick(CACurrentMediaTime())
+    }
+
     private func tick(_ time: CFTimeInterval) {
         guard bounds.width > 1, bounds.height > 1 else { return }
         let dt = lastTickTime > 0 ? Float(max(1.0 / 240.0, min(1.0 / 20.0, time - lastTickTime))) : 1.0 / 120.0
@@ -265,7 +282,6 @@ public final class ZeroKitIOSCanvasView: UIView, UIGestureRecognizerDelegate {
         )
         var scene = renderContext.finishScene()
         sceneGeneration &+= 1
-        cachedAXElements = nil
         lastMetrics = compositor.encode(scene: scene, drawable: drawable, presentsWithTransaction: true)
         scene.releaseGeometryStorage()
         lastScene = scene
@@ -415,35 +431,81 @@ public final class ZeroKitIOSCanvasView: UIView, UIGestureRecognizerDelegate {
 
     public override var accessibilityElements: [Any]? {
         get {
-            guard let scene = lastScene else { return [] }
-            if let cached = cachedAXElements, cachedAXGeneration == sceneGeneration {
-                return cached
-            }
-            var built: [UIAccessibilityElement] = []
-            built.reserveCapacity(scene.hitRegions.count)
-            for region in scene.hitRegions where region.isEnabled {
-                let el = UIAccessibilityElement(accessibilityContainer: self)
-                el.accessibilityIdentifier = region.id
-                el.accessibilityLabel = region.label
-                el.accessibilityValue = region.value
-                el.accessibilityFrameInContainerSpace = region.rectPt
-                switch region.role {
-                case .button, .tab, .toggle, .popUpButton: el.accessibilityTraits = region.isSelected ? [.button, .selected] : [.button]
-                case .slider: el.accessibilityTraits = [.adjustable]
-                case .link: el.accessibilityTraits = [.link]
-                case .image: el.accessibilityTraits = [.image]
-                case .progressIndicator: el.accessibilityTraits = [.updatesFrequently]
-                case .heading: el.accessibilityTraits = [.header]
-                case .staticText: el.accessibilityTraits = [.staticText]
-                default: el.accessibilityTraits = []
-                }
-                built.append(el)
-            }
-            cachedAXElements = built
-            cachedAXGeneration = sceneGeneration
-            return built
+            refreshAccessibility()
+            return orderedAXElements
         }
         set {}
+    }
+
+    public override func accessibilityScroll(_ direction: UIAccessibilityScrollDirection) -> Bool { onAccessibilityScroll(direction) }
+
+    fileprivate func refreshAccessibility() {
+        guard let scene = lastScene, cachedAXGeneration != sceneGeneration else { return }
+        cachedAXGeneration = sceneGeneration
+        orderedAXElements = []
+        var kept: [String: CanvasAccessibilityElement] = [:]
+        for region in scene.hitRegions where region.isEnabled && !region.label.isEmpty {
+            let frame = region.clipRectPt.map(region.rectPt.intersection) ?? region.rectPt
+            guard !frame.isNull, frame.width >= 2, frame.height >= 2 else { continue }
+            if let first = kept[region.id] {
+                first.accessibilityFrameInContainerSpace = first.accessibilityFrameInContainerSpace.union(frame)
+                continue
+            }
+            let element = axElements[region.id] ?? CanvasAccessibilityElement(accessibilityContainer: self)
+            element.update(region, frame: frame)
+            kept[region.id] = element
+            orderedAXElements.append(element)
+        }
+        axElements = kept
+    }
+}
+
+private final class CanvasAccessibilityElement: UIAccessibilityElement {
+    private var region: HitRegion?
+    private var canvas: ZeroKitIOSCanvasView? { accessibilityContainer as? ZeroKitIOSCanvasView }
+
+    func update(_ region: HitRegion, frame: CGRect) {
+        self.region = region
+        accessibilityIdentifier = region.id
+        accessibilityLabel = region.label
+        accessibilityValue = region.value
+        accessibilityFrameInContainerSpace = frame
+        let role: UIAccessibilityTraits = switch region.role {
+        case .button, .tab, .toggle, .popUpButton: .button
+        case .slider: .adjustable
+        case .link: .link
+        case .image: .image
+        case .progressIndicator: .updatesFrequently
+        case .heading: .header
+        case .staticText: .staticText
+        default: []
+        }
+        accessibilityTraits = region.isSelected ? role.union(.selected) : role
+    }
+
+    override var accessibilityFrame: CGRect {
+        get {
+            canvas?.refreshAccessibility()
+            return super.accessibilityFrame
+        }
+        set { super.accessibilityFrame = newValue }
+    }
+
+    override var accessibilityCustomActions: [UIAccessibilityCustomAction]? {
+        get { region.flatMap { canvas?.accessibilityActions($0.id) } }
+        set {}
+    }
+
+    override func accessibilityActivate() -> Bool {
+        guard let region, region.isInteractive, let canvas else { return false }
+        canvas.controller?.handleTap(id: region.id, pointPt: CGPoint(x: region.rectPt.midX, y: region.rectPt.midY))
+        canvas.requestRender()
+        return true
+    }
+
+    override func accessibilityElementDidBecomeFocused() {
+        canvas?.refreshAccessibility()
+        canvas?.onAccessibilityFocus(accessibilityFrameInContainerSpace)
     }
 }
 

@@ -2,53 +2,34 @@ import MZCore
 import UIKit
 import ZeroKitIOS
 
-final class HomeViewController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate {
-    private let canvas = try! ZeroKitIOSCanvasView { name, size, _, scale in
-        MainActor.assumeIsolated { Sprites.rasterize(name, size, scale) }
-    }
-    private let scrollView = UIScrollView()
-    private lazy var screen = HomeScreen(atlas: canvas.renderContext.atlas, scale: traitCollection.displayScale, scrollView: scrollView)
+final class HomeViewController: CanvasViewController {
+    private lazy var screen = HomeScreen(atlas: canvas.renderContext.atlas, scale: traitCollection.displayScale, zoom: Zoom(traitCollection), scrollView: scrollView)
     private let client = MZClient()
     private var loading: Task<Void, Never>?
+    private var refitting: Task<Void, Never>?
     private var hasAppeared = false
-    private var touchedWhileGliding = false
-
-    override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
-
-    override func loadView() { view = canvas }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         canvas.controller = screen
-        scrollView.delegate = self
-        scrollView.alwaysBounceVertical = true
-        scrollView.contentInsetAdjustmentBehavior = .never
-        scrollView.automaticallyAdjustsScrollIndicatorInsets = false
-        let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
-        tap.delegate = self
-        scrollView.addGestureRecognizer(tap)
-        view.addSubview(scrollView)
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: HomeViewController, _) in self.refit() }
         screen.loadNext = { [weak self] path in self?.load(path) }
         screen.open = { [weak self] story in self?.navigationController?.pushViewController(ThreadViewController(story: story), animated: true) }
     }
 
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        scrollView.frame = view.bounds
-        scrollView.verticalScrollIndicatorInsets = view.safeAreaInsets
+    override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        super.scrollViewWillBeginDragging(scrollView)
+        screen.retry()
     }
 
-    func scrollViewDidScroll(_ scrollView: UIScrollView) { canvas.requestRender() }
-    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { screen.retry() }
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        touchedWhileGliding = scrollView.isDecelerating
-        return true
-    }
-
-    @objc private func tapped(_ tap: UITapGestureRecognizer) {
-        let point = tap.location(in: canvas)
-        guard !touchedWhileGliding else { return }
-        screen.handleTap(id: canvas.lastScene?.hitTest(pointPt: point)?.id ?? "", pointPt: point)
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        canvas.requestRender()
+        guard let transitionCoordinator, transitionCoordinator.isInteractive else { return screen.deselect() }
+        screen.transition = { [weak transitionCoordinator] in transitionCoordinator?.percentComplete ?? 1 }
+        transitionCoordinator.notifyWhenInteractionChanges { [weak self] context in
+            if context.isCancelled { self?.screen.reselect() } else { self?.screen.deselect() }
+        }
     }
 
     override func viewIsAppearing(_ animated: Bool) {
@@ -62,13 +43,30 @@ final class HomeViewController: UIViewController, UIScrollViewDelegate, UIGestur
         load("/")
     }
 
+    private func refit() {
+        screen.zoom = Zoom(traitCollection)
+        guard refitting == nil, !screen.stale(screen.zoom).isEmpty else { return }
+        let width = view.bounds.width, scale = traitCollection.displayScale
+        refitting = Task {
+            while true {
+                let zoom = screen.zoom, stale = screen.stale(zoom)
+                if stale.isEmpty { break }
+                screen.replace(await HomeScreen.layout(stale, width: width, scale: scale, zoom: zoom))
+            }
+            refitting = nil
+            canvas.requestRender()
+        }
+    }
+
     private func load(_ path: String) {
         guard loading == nil else { return }
         let width = view.bounds.width, scale = traitCollection.displayScale
         loading = Task {
             do {
                 let page = try await client.feed(path)
-                screen.append(await HomeScreen.layout(page, width: width, scale: scale), next: page.next)
+                let stories = page.items.compactMap { if case .story(let story) = $0 { story } else { nil } }
+                screen.append(await HomeScreen.layout(stories, width: width, scale: scale, zoom: screen.zoom), next: page.next)
+                refit()
             } catch {
                 screen.fail()
             }
