@@ -2,11 +2,23 @@
 
 A fully native iOS client (not a web wrapper) for [macchinazero.com](https://macchinazero.com) ([source](https://github.com/antirez/macchinazero)) that tries to stay as close as possible to the website's original design, pixel art included.
 
-It's mostly a toy project: I wanted an excuse to try out [ZeroKit](https://github.com/OskarGroth/ZeroKit) on something real. The initial goal was to scroll at a sustained 120 Hz with zero frame drops, hangs or hitches, and it does.
+It's mostly a toy project: I wanted an excuse to try out [ZeroKit](https://github.com/OskarGroth/ZeroKit) on something real. The initial goal was to scroll at a sustained 120 Hz with zero frame drops, hangs or hitches.
 
 | Home | Thread |
 | :---: | :---: |
 | <img width="300" alt="Home" src="https://github.com/user-attachments/assets/f461c080-5929-48d4-b840-96427af8e526" /> | <img width="300" alt="Thread" src="https://github.com/user-attachments/assets/888dde08-017a-4491-ada0-268fdfc5ce33" /> |
+
+## Features
+
+Compared to the website, the app adds:
+
+- Smooth endless scrolling instead of pages
+- Tap anywhere on a comment to collapse it
+- Long-press a post, comment or link to copy, share or open it
+- Swipe back from anywhere on the screen
+- Links to other posts and comments open right in the app
+- Dynamic Type and VoiceOver support
+- Automatic light/dark theme
 
 ## How it works
 
