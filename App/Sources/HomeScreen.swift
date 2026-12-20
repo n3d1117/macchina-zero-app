@@ -11,6 +11,7 @@ enum Sprites {
         if let ready, ready.name == name { return ready.image }
         if let avatar = avatars[name] { return PixelArt.avatar(avatar, size: size, scale: scale) }
         if name == "deleted" { return PixelArt.deleted(size: size, scale: scale) }
+        if let kind = ReactionKind(rawValue: name) { return PixelArt.reaction(kind, size: size, scale: scale) }
         return PixelArt.icon(name, size: size, scale: scale)
     }
 }

@@ -193,8 +193,26 @@ nonisolated struct Flow {
     }
 }
 
+nonisolated extension ReactionKind {
+    var title: String {
+        switch self {
+        case .love: "Love"
+        case .fun: "Fun"
+        case .insightful: "Insightful"
+        case .thanks: "Thank you"
+        case .wtf: "WTF"
+        case .sad: "Sad"
+        }
+    }
+}
+
 nonisolated struct CommentLayout {
     static let gap: CGFloat = 6
+
+    struct Badge {
+        let icon, count: String
+        let x, middle: CGFloat
+    }
 
     let comment: Comment
     let zoom: Zoom
@@ -211,12 +229,16 @@ nonisolated struct CommentLayout {
     var parent: (rect: CGRect, id: Int)?
     var body = Ink()
     var bodyHeight: CGFloat = 0
+    var reactions: [Badge] = []
+    var reactionsHeight: CGFloat = 0
+
+    var reactionsLabel: String { "Reactions: " + comment.reactions.map { "\($0.kind.title), \($0.count)" }.joined(separator: ", ") }
 
     var avatarCenter: CGPoint { CGPoint(x: contentX + zoom.icon(15), y: max(zoom.icon(30), zoom(16.2)) / 2) }
 
     func height(collapsed: Bool) -> CGFloat {
         let heading = headingHeight + Self.gap
-        return collapsed ? heading : heading + bodyHeight + (live ? zoom.icon(33) : 0)
+        return collapsed ? heading : heading + bodyHeight + reactionsHeight + (live ? zoom.icon(33) : 0)
     }
 }
 
@@ -266,8 +288,25 @@ nonisolated struct ThreadLayout {
             }
             row.body = flow.ink
             row.bodyHeight = flow.y
+            reactions(c.reactions, into: &row)
             return row
         }
+    }
+
+    private func reactions(_ reactions: [Reaction], into row: inout CommentLayout) {
+        guard !reactions.isEmpty else { return }
+        let line = zoom.icon(26)
+        var x = row.contentX, top: CGFloat = 4
+        for reaction in reactions {
+            let count = String(reaction.count), width = zoom.icon(19) + Fonts.width(count, .monoMedium, zoom.icon(12))
+            if x > row.contentX, x + width > row.right {
+                x = row.contentX
+                top += line
+            }
+            row.reactions.append(.init(icon: reaction.kind.rawValue, count: count, x: x, middle: top + line / 2))
+            x += width + 10
+        }
+        row.reactionsHeight = top + line
     }
 
     private func label(_ c: Comment) -> String {

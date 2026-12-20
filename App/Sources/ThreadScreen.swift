@@ -266,6 +266,10 @@ final class ThreadScreen: CanvasPage {
                 continue
             }
             _ = atlas.shapeLine(text: row.score, role: .monoMedium, sizePt: row.zoom.icon(12), scale: scale)
+            for badge in row.reactions {
+                _ = atlas.shapeLine(text: badge.count, role: .monoMedium, sizePt: row.zoom.icon(12), scale: scale)
+                _ = atlas.symbolEntry(name: badge.icon, pointSize: row.zoom.icon(16), scale: scale, keepsColor: true)
+            }
             if let name = row.avatar {
                 if let portrait = row.portrait {
                     if Sprites.avatars[name] == nil { Sprites.avatars[name] = portrait.source }
@@ -536,7 +540,16 @@ final class ThreadScreen: CanvasPage {
                 role: .staticText, label: row.body.plain, isInteractive: false)
         register(row.body, prefix: "c\(i)", dy: bodyTop, pen)
         guard row.live else { return }
-        let middle = bodyTop + row.bodyHeight + zoom.icon(16.5)
+        let reactionsTop = bodyTop + row.bodyHeight
+        for badge in row.reactions {
+            pen.image(badge.icon, zoom.icon(16), at: CGPoint(x: badge.x + zoom.icon(8), y: reactionsTop + badge.middle))
+            pen.text(badge.count, x: badge.x + zoom.icon(19), middle: reactionsTop + badge.middle, .monoMedium, zoom.icon(12), theme.muted)
+        }
+        if !row.reactions.isEmpty {
+            pen.hit("reactions.\(i)", CGRect(x: row.contentX, y: reactionsTop, width: row.right - row.contentX, height: row.reactionsHeight),
+                    role: .staticText, label: row.reactionsLabel, isInteractive: false)
+        }
+        let middle = reactionsTop + row.reactionsHeight + zoom.icon(16.5)
         pen.icon(.save, zoom.icon(16), at: CGPoint(x: row.contentX + zoom.icon(12), y: middle), theme.muted, opacity: 0.78)
         pen.icon(.share, zoom.icon(16), at: CGPoint(x: row.contentX + zoom.icon(39.4), y: middle), theme.muted, opacity: 0.78)
         pen.icon(.bubble, zoom.icon(16), at: CGPoint(x: row.contentX + zoom.icon(74), y: middle), theme.muted)
@@ -552,7 +565,7 @@ final class ThreadScreen: CanvasPage {
         }
         if let url = links[id] { return Menu(items: [.tap(id, title: "Open Link", symbol: "safari"), .copyLink(url), .share(url)]) }
         let parts = id.split(separator: ".")
-        guard let i = parts.last.flatMap({ Int($0) }), i < rows.count, ["fold", "parent", "comment", "body"].contains(parts[0]) else { return nil }
+        guard let i = parts.last.flatMap({ Int($0) }), i < rows.count, ["fold", "parent", "comment", "body", "reactions"].contains(parts[0]) else { return nil }
         var items: [Menu.Item] = rows[i].live ? [.copyText(rows[i].body.plain.trimmingCharacters(in: .newlines))] : []
         items.append(.tap("fold.\(i)", title: collapsed[i] ? "Expand" : "Collapse", symbol: collapsed[i] ? "chevron.down" : "chevron.up"))
         if rows[i].parent != nil { items.append(.tap("parent.\(i)", title: "Go to Parent", symbol: "arrow.turn.left.up")) }
@@ -579,7 +592,7 @@ final class ThreadScreen: CanvasPage {
         let parts = id.split(separator: ".")
         switch parts.first {
         case "retry": reload()
-        case "fold", "comment", "body":
+        case "fold", "comment", "body", "reactions":
             if let i = parts.last.flatMap({ Int($0) }), i < rows.count {
                 toggle(i)
                 if fold?.closing == true { revealHeading(i) }
