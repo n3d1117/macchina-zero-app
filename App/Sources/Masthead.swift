@@ -7,6 +7,8 @@ import ZeroKitIOS
 /// The banner pinned above every page. It shrinks as the page scrolls and gains a back arrow below the first page.
 final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteractionDelegate {
     static let height: CGFloat = 74
+    private static let compact: CGFloat = 54
+    private static let shortFade = 4
     private static let shrink: CGFloat = 30
     private static let recheck: TimeInterval = 6 * 3600
 
@@ -40,9 +42,10 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
         let texture: any MTLTexture
     }
     private var sky: Sprite?
+    private var live: (sky: any MTLTexture, bare: (any MTLTexture)?, veils: [[any MTLTexture]], rect: CGRect, pixel: CGFloat)?
     private var skyColor = Theme.sky
     private var computer, logo, tagline: Sprite?
-    private var frame: LiveSky.Frame?
+    private var pair: LiveSky.Pair?
     private var refreshing: Task<Void, Never>?
     private var checked = Date.distantPast
 
@@ -68,8 +71,8 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
         let scale = canvas.traitCollection.displayScale
         logo = sprite(PixelArt.logo(scale: scale))
         tagline = sprite(PixelArt.tagline(scale: scale))
-        if let frame = LiveSky.cached() {
-            show(frame)
+        if let pair = LiveSky.cached() {
+            show(pair)
         } else {
             sky = sprite(PixelArt.sunset(width: width, scale: scale))
             computer = sprite(PixelArt.computer(hat: nil, scale: scale))
@@ -86,7 +89,8 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
         let previous = refreshing, width = width, wordmark = PixelArt.cursor
         refreshing = Task {
             await previous?.value
-            if let frame = await LiveSky.draw(html: html, width: width, height: Self.height, wordmark: wordmark), frame != self.frame { show(frame) }
+            if let pair = await LiveSky.draw(html: html, width: width, height: Self.height, bodyClearance: Self.height - Self.compact + 12, wordmark: wordmark),
+               pair != self.pair { show(pair) }
         }
     }
 
@@ -99,22 +103,24 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
         }
     }
 
-    private func show(_ frame: LiveSky.Frame) {
-        if computer == nil || frame.hat != self.frame?.hat { computer = sprite(PixelArt.computer(hat: frame.hat, scale: canvas.traitCollection.displayScale)) }
-        self.frame = frame
-        sky = texture(frame.pixels, width: frame.width, height: frame.height, bytesPerRow: frame.width * 4)
-            .map { Sprite(rect: CGRect(x: 0, y: 0, width: width, height: Self.height), texture: $0) }
-        skyColor = Self.backdrop(frame)
-        canvas.requestRender()
-    }
-
-    /// Stars dot the top row, so its most common color is the sky.
-    private static func backdrop(_ frame: LiveSky.Frame) -> Color {
-        var counts: [UInt32: Int] = [:]
-        for x in 0..<frame.width {
-            counts[frame.pixels[x * 4..<x * 4 + 3].reduce(0) { $0 << 8 | UInt32($1) }, default: 0] += 1
+    /// Collapsing dissolves the top of the drawing, and fades in a copy without a sun or moon that would sit in what's left of the dissolve.
+    private func show(_ pair: LiveSky.Pair) {
+        let frame = pair.sky
+        if computer == nil || frame.hat != self.pair?.sky.hat { computer = sprite(PixelArt.computer(hat: frame.hat, scale: canvas.traitCollection.displayScale)) }
+        self.pair = pair
+        func upload(_ frame: LiveSky.Frame) -> (any MTLTexture)? { texture(frame.pixels, width: frame.width, height: frame.height, bytesPerRow: frame.width * 4) }
+        let veils = (Self.shortFade...LiveSky.fade).map { rows in
+            (0..<4).compactMap { phase in
+                texture(LiveSky.veil(width: frame.width, rows: rows, phase: phase, color: frame.backdrop), width: frame.width, height: rows, bytesPerRow: frame.width * 4)
+            }
         }
-        return Color(counts.max { $0.value < $1.value }!.key)
+        guard let texture = upload(frame), veils.allSatisfy({ $0.count == 4 }) else { return }
+        let pixel = Self.height / CGFloat(frame.height - LiveSky.fade)
+        live = (texture, pair.bare.flatMap { $0.width == frame.width && $0.height == frame.height ? upload($0) : nil }, veils,
+                CGRect(x: 0, y: -pixel * CGFloat(LiveSky.fade), width: width, height: pixel * CGFloat(frame.height)), pixel)
+        sky = nil
+        skyColor = Color(frame.backdrop)
+        canvas.requestRender()
     }
 
     private func sprite(_ art: (rect: CGRect, image: CGImage?)) -> Sprite? {
@@ -178,7 +184,20 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
         var pen = Pen(ctx: ctx, theme: .dark, pressed: pressedID)
         let collapse = state.collapse, top = inset + Self.shrink * collapse, shift = 36 * state.depth
         ctx.clearColor = skyColor
-        if let sky { ctx.addIconSprite(sky.rect.offsetBy(dx: 0, dy: inset), texture: sky.texture, nearestSampling: true, layer: .baseChrome) }
+        if let live {
+            let rect = live.rect.offsetBy(dx: 0, dy: inset), cut = Int(((Self.height - Self.compact) * collapse / live.pixel).rounded())
+            ctx.addIconSprite(rect, texture: live.sky, nearestSampling: true, layer: .baseChrome)
+            if let bare = live.bare, collapse > 0 { ctx.addIconSprite(rect, texture: bare, opacity: Float(collapse), nearestSampling: true, layer: .baseChrome) }
+            if cut > 0 {
+                let rows = Int((CGFloat(LiveSky.fade) - CGFloat(LiveSky.fade - Self.shortFade) * collapse).rounded())
+                let start = cut + LiveSky.fade - rows
+                let veil = CGRect(x: 0, y: rect.minY + CGFloat(start) * live.pixel, width: rect.width, height: CGFloat(rows) * live.pixel)
+                ctx.addRect(CGRect(x: 0, y: 0, width: rect.width, height: veil.minY), fill: skyColor, layer: .cards)
+                ctx.addIconSprite(veil, texture: live.veils[rows - Self.shortFade][start & 3], nearestSampling: true, layer: .cards)
+            }
+        } else if let sky {
+            ctx.addIconSprite(sky.rect.offsetBy(dx: 0, dy: inset), texture: sky.texture, nearestSampling: true, layer: .baseChrome)
+        }
         if let computer {
             let size = 1 - 0.2 * collapse, middle = CGPoint(x: 32.5 + shift, y: top + 37 - 20 * collapse)
             let rect = CGRect(x: middle.x + (computer.rect.minX - 32.5) * size, y: middle.y + (computer.rect.minY - 37) * size,
