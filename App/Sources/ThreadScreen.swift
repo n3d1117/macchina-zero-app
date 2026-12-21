@@ -91,12 +91,16 @@ final class ThreadScreen: CanvasPage {
     }
 
     func reload() {
+        reset()
+        retry()
+    }
+
+    func reset() {
         state = .loading
         glide = nil
         rows = []; collapsed = []; ends = []; open = []; incoming = []; incomingBody = nil; links = [:]; shifts = [:]
         visible = []; tops = []; bottom = 0
         prepared = 0; fold = nil; needsLayout = true
-        retry()
     }
 
     // MARK: Text size

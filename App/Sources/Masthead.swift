@@ -108,6 +108,7 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
         let frame = pair.sky
         if computer == nil || frame.hat != self.pair?.sky.hat { computer = sprite(PixelArt.computer(hat: frame.hat, scale: canvas.traitCollection.displayScale)) }
         self.pair = pair
+        Sprites.hat = frame.hat
         func upload(_ frame: LiveSky.Frame) -> (any MTLTexture)? { texture(frame.pixels, width: frame.width, height: frame.height, bytesPerRow: frame.width * 4) }
         let veils = (Self.shortFade...LiveSky.fade).map { rows in
             (0..<4).compactMap { phase in

@@ -9,6 +9,7 @@ final class HomeViewController: CanvasViewController {
     private var loading: Task<Void, Never>?
     private var refitting: Task<Void, Never>?
     private var hasAppeared = false
+    private var isRefreshing = false
 
     init(path: String = "/") {
         self.path = path
@@ -82,10 +83,10 @@ final class HomeViewController: CanvasViewController {
         let width = view.bounds.width, scale = traitCollection.displayScale
         refitting = Task {
             while true {
-                let zoom = screen.zoom, stale = screen.stale(zoom), path = path
+                let zoom = screen.zoom, stale = screen.stale(zoom), path = path, generation = screen.generation
                 if stale.items.isEmpty, stale.profile == nil { break }
                 let fresh = await HomeScreen.layout(stale.items, profile: stale.profile, path: path, width: width, scale: scale, zoom: zoom)
-                guard path == self.path else { continue }
+                guard path == self.path, generation == screen.generation else { continue }
                 screen.replace(fresh.rows, profile: fresh.profile)
             }
             refitting = nil
@@ -93,28 +94,53 @@ final class HomeViewController: CanvasViewController {
         }
     }
 
-    private func load(_ next: String) {
-        guard loading == nil else { return }
+    private func fetch(_ next: String) async throws -> (rows: [FeedRow], profile: ProfileHeader?, next: String?) {
         let width = view.bounds.width, scale = traitCollection.displayScale, epoch = Session.shared.epoch, path = path
+        let viewer: @Sendable (Data) -> Void = { html in
+            if let viewer = try? MZParser.viewer(html) { Task { @MainActor in Session.shared.receive(viewer, from: epoch) } }
+        }
+        let page: FeedPage, profile: Profile?
+        if path.hasPrefix("/u/") {
+            let data = try await client.load(next)
+            (page, profile) = try await Self.profile(data, viewer: viewer)
+        } else {
+            page = try await client.feed(next) { [weak self] html in
+                viewer(html)
+                if next == "/" { Task { @MainActor in (self?.navigationController as? Navigation)?.masthead.refresh(html) } }
+            }
+            profile = nil
+        }
+        let fresh = await HomeScreen.layout(page.items, profile: profile, path: path, width: width, scale: scale, zoom: screen.zoom)
+        return (fresh.rows, fresh.profile, page.next)
+    }
+
+    override func refresh() async -> Bool {
+        loading?.cancel()
+        loading = nil
+        isRefreshing = true
+        defer { isRefreshing = false }
+        guard let fresh = try? await fetch(path) else {
+            if screen.isEmpty { screen.fail() }
+            return false
+        }
+        screen.reload(fresh.rows, profile: fresh.profile, next: fresh.next)
+        if let header = fresh.profile, let tabs {
+            for i in tabs.paths.indices where i != tabIndex {
+                if let other = tabs.loaded(i) as? HomeViewController, other.screen.zoom == header.zoom { other.screen.replace([], profile: header.showing(other.path)) }
+            }
+        }
+        refit()
+        canvas.requestRender()
+        return true
+    }
+
+    private func load(_ next: String) {
+        guard loading == nil, !isRefreshing else { return }
         loading = Task {
             do {
-                let viewer: @Sendable (Data) -> Void = { html in
-                    if let viewer = try? MZParser.viewer(html) { Task { @MainActor in Session.shared.receive(viewer, from: epoch) } }
-                }
-                let page: FeedPage, profile: Profile?
-                if path.hasPrefix("/u/") {
-                    let data = try await client.load(next)
-                    (page, profile) = try await Self.profile(data, viewer: viewer)
-                } else {
-                    page = try await client.feed(next) { [weak self] html in
-                        viewer(html)
-                        if next == "/" { Task { @MainActor in (self?.navigationController as? Navigation)?.masthead.refresh(html) } }
-                    }
-                    profile = nil
-                }
-                let fresh = await HomeScreen.layout(page.items, profile: profile, path: path, width: width, scale: scale, zoom: screen.zoom)
+                let fresh = try await fetch(next)
                 guard !Task.isCancelled else { return }
-                screen.append(fresh.rows, profile: fresh.profile, next: page.next)
+                screen.append(fresh.rows, profile: fresh.profile, next: fresh.next)
                 refit()
             } catch {
                 guard !Task.isCancelled else { return }

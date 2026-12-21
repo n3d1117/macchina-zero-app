@@ -130,6 +130,25 @@ final class ThreadViewController: CanvasViewController {
         }
     }
 
+    /// Fetches the whole thread first, so the old one stays up until the new one is in hand.
+    override func refresh() async -> Bool {
+        let (stream, continuation) = AsyncStream.makeStream(of: ThreadBatch.self)
+        let id = story.id, newest = newest, width = view.bounds.width, scale = traitCollection.displayScale, zoom = Zoom(traitCollection), now = Int(Date().timeIntervalSince1970), epoch = Session.shared.epoch
+        Task.detached { await Self.produce(id: id, newest: newest, width: width, scale: scale, zoom: zoom, now: now, epoch: epoch, into: continuation) }
+        var batches: [ThreadBatch] = []
+        for await batch in stream { batches.append(batch) }
+        guard case .done = batches.last, let screen else { return false }
+        producer?.cancel()
+        consumer?.cancel()
+        refitting?.cancel()
+        refitting = nil
+        screen.reset()
+        for batch in batches { screen.receive(batch) }
+        if !batches.allSatisfy(screen.fits) { refit() }
+        canvas.requestRender()
+        return true
+    }
+
     private nonisolated static func produce(id: Int, newest: Bool, width: CGFloat, scale: CGFloat, zoom: Zoom, now: Int, epoch: Int, into continuation: AsyncStream<ThreadBatch>.Continuation) async {
         var layout = ThreadLayout(width: width, scale: scale, zoom: zoom, now: now)
         do {

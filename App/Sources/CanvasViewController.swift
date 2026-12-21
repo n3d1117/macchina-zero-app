@@ -121,6 +121,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     private var touchedWhileSelecting = false
     private var menuRegions: [String] = []
     private var opening: Task<Void, Never>?
+    let refresher = Refresher()
 
     var page: (any CanvasPage)?
     var subtitle: String? { nil }
@@ -187,9 +188,41 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         Session.shared.touch()
         canvas.requestRender()
         (navigationController as? Navigation)?.masthead.update()
+        refresher.pulled(-scrollView.contentOffset.y, dragging: scrollView.isTracking)
     }
 
-    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { canvas.pressedID = nil }
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        canvas.pressedID = nil
+        refresher.prepare()
+    }
+
+    func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>) {
+        guard refresher.release() else { return }
+        startRefresh()
+        targetContentOffset.pointee.y = -refresher.rest
+    }
+
+    // MARK: Refresh
+
+    /// Reloads the page for a pull to refresh, and tells whether it worked.
+    func refresh() async -> Bool { true }
+
+    private func startRefresh() {
+        scrollView.contentInset.top = refresher.rest
+        canvas.requestRender()
+        Task { [weak self] in
+            guard let self else { return }
+            refresher.finish(await refresh())
+            canvas.requestRender()
+        }
+    }
+
+    override func accessibilityPerformMagicTap() -> Bool {
+        guard refresher.release(force: true) else { return false }
+        startRefresh()
+        scrollView.setContentOffset(CGPoint(x: 0, y: -refresher.rest), animated: true)
+        return true
+    }
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
@@ -282,11 +315,14 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     func step(dt: Float, viewportPt: CGSize, safeArea: UIEdgeInsets, now: CFTimeInterval) -> Bool {
         var animating = false
+        refresher.pixel = (Zoom(traitCollection).icon(2) * traitCollection.displayScale).rounded() / traitCollection.displayScale
+        refresher.warm(scale: traitCollection.displayScale)
         if jump?.start == 0 { jump?.start = CACurrentMediaTime() }
         for (i, _) in slide.pages {
             guard let shown = shown(i) else { continue }
             if shown !== self { align(shown) }
             animating = (shown.page?.step(dt: dt, viewportPt: viewportPt, safeArea: safeArea, now: now) ?? false) || animating
+            animating = shown.refresher.step(shown.scrollView) || animating
         }
         if let jump, CACurrentMediaTime() - jump.start >= 0.32 {
             Task { @MainActor [weak self] in
@@ -303,7 +339,8 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     func buildScene(ctx: RenderContext, viewportPt: CGSize, safeArea: UIEdgeInsets, scale: Float, isLightMode: Bool, activeTouchPt: CGPoint?, pressedID: String?) {
         guard let page else { return }
         guard isSliding else {
-            return page.buildScene(ctx: ctx, viewportPt: viewportPt, safeArea: safeArea, scale: scale, isLightMode: isLightMode, activeTouchPt: activeTouchPt, pressedID: pressedID)
+            page.buildScene(ctx: ctx, viewportPt: viewportPt, safeArea: safeArea, scale: scale, isLightMode: isLightMode, activeTouchPt: activeTouchPt, pressedID: pressedID)
+            return refresher.draw(ctx, width: viewportPt.width, top: safeArea.top, pull: -scrollView.contentOffset.y, scale: scale)
         }
         let width = viewportPt.width, screen = CGRect(origin: .zero, size: viewportPt), slide = slide
         for (i, offset) in slide.pages {
@@ -313,6 +350,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
             guard !band.isEmpty else { continue }
             ctx.page(band, shift: shift, hits: shown === self)
             other.draw(ctx, viewportPt, top: safeArea.top - shown.scrollView.contentOffset.y, isLightMode: isLightMode, pressedID: shown === self ? pressedID : nil)
+            shown.refresher.draw(ctx, width: width, top: safeArea.top, pull: -shown.scrollView.contentOffset.y, scale: scale)
         }
         ctx.page(nil, shift: 0)
         let offset = scrollView.contentOffset.y

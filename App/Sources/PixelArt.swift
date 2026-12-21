@@ -86,6 +86,15 @@ nonisolated enum PixelArt {
         }
     }
 
+    /// The masthead computer on a 32 × 32 grid, body at (3, 9), with room above for its hat.
+    static func mascot(hat: String?, size: CGFloat, scale: CGFloat) -> CGImage? {
+        draw(width: size, height: size, scale: scale) { c in
+            let unit = size / 32
+            art(resource("computer"), in: CGRect(x: 3 * unit, y: 9 * unit, width: 26 * unit, height: 23 * unit), units: CGSize(width: 26, height: 23), c)
+            if let hat { art(hat, in: CGRect(x: 2 * unit, y: 0, width: 25 * unit, height: 14 * unit), units: CGSize(width: 25, height: 14), c) }
+        }
+    }
+
     static func logo(scale: CGFloat) -> (rect: CGRect, image: CGImage?) {
         banner(CGRect(x: 62, y: 22, width: 174, height: 20), scale) { c in
             shadowed(c, scale) { art(resource("logo"), in: CGRect(x: 62, y: 22, width: 172, height: 18), units: CGSize(width: 86, height: 9), c) }

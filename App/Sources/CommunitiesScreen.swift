@@ -290,6 +290,7 @@ final class CommunitiesViewController: CanvasViewController {
     private var visited: Set<String> = []
     private var guest = true
     private var hasAppeared = false
+    private var isRefreshing = false
 
     override var address: String? { "/communities" }
 
@@ -352,13 +353,32 @@ final class CommunitiesViewController: CanvasViewController {
         CommunitiesLayout(page, guest: guest, width: width, zoom: zoom, now: now)
     }
 
+    override func refresh() async -> Bool {
+        loading?.cancel()
+        loading = nil
+        isRefreshing = true
+        defer { isRefreshing = false }
+        let epoch = Session.shared.epoch
+        guard let data = try? await client.load("/communities"), let fresh = try? await Self.parse(data) else {
+            if directory == nil { screen.fail() }
+            return false
+        }
+        if let viewer = fresh.viewer { Session.shared.receive(viewer, from: epoch) }
+        directory = fresh.page
+        visited = ["/communities"]
+        screen.loaded()
+        relayout()
+        return true
+    }
+
     private func load(_ path: String) {
-        guard loading == nil, !visited.contains(path) else { return }
+        guard loading == nil, !isRefreshing, !visited.contains(path) else { return }
         let epoch = Session.shared.epoch
         loading = Task {
             do {
                 let data = try await client.load(path)
                 let fresh = try await Self.parse(data)
+                guard !Task.isCancelled else { return }
                 if let viewer = fresh.viewer { Session.shared.receive(viewer, from: epoch) }
                 if var directory {
                     let existing = Set(directory.communities.map(\.name))
@@ -374,6 +394,7 @@ final class CommunitiesViewController: CanvasViewController {
                 screen.loaded()
                 relayout()
             } catch {
+                guard !Task.isCancelled else { return }
                 screen.fail()
             }
             loading = nil

@@ -6,10 +6,13 @@ import ZeroKitIOS
 enum Sprites {
     static var avatars: [String: Avatar] = [:]
     static var ready: (name: String, image: CGImage?)?
+    static var hat: String?
+    static var mascot: (name: String, size: CGFloat, scale: CGFloat, image: CGImage?)?
 
     static func rasterize(_ name: String, _ size: CGFloat, _ scale: CGFloat) -> CGImage? {
         if let ready, ready.name == name { return ready.image }
         if let avatar = avatars[name] { return PixelArt.avatar(avatar, size: size, scale: scale) }
+        if name.hasPrefix("mascot") { return mascot.flatMap { $0.name == name && $0.size == size && $0.scale == scale ? $0.image : nil } }
         if name == "coin" { return PixelArt.coin(size: size, scale: scale) }
         if name == "deleted" { return PixelArt.deleted(size: size, scale: scale) }
         if name == "folder" { return PixelArt.folder(size: size, scale: scale) }
@@ -39,6 +42,8 @@ final class HomeScreen: CanvasPage {
     private var profile: ProfileHeader?
     private var incomingProfile: ProfileHeader?
     private var rows: [(y: CGFloat, row: FeedRow)] = []
+    private var staging: [(y: CGFloat, row: FeedRow)]?
+    private(set) var generation = 0
     private var incoming: ArraySlice<FeedRow> = []
     private var prepared = 0
     private var known: Set<Int> = []
@@ -84,7 +89,7 @@ final class HomeScreen: CanvasPage {
 
     func stale(_ zoom: Zoom) -> (items: [FeedItem], profile: Profile?) {
         let header = incomingProfile ?? profile
-        return ((rows.map(\.row) + incoming).filter { $0.zoom != zoom }.map(\.item), header.flatMap { $0.zoom == zoom ? nil : $0.profile })
+        return ((rows.map(\.row) + (staging ?? []).map(\.row) + incoming).filter { $0.zoom != zoom }.map(\.item), header.flatMap { $0.zoom == zoom ? nil : $0.profile })
     }
 
     func replace(_ fresh: [FeedRow], profile header: ProfileHeader?) {
@@ -109,6 +114,18 @@ final class HomeScreen: CanvasPage {
             }
             rows[i].y = y
             y += rows[i].row.height
+        }
+        if var staged = staging {
+            var y = headerHeight
+            for i in staged.indices {
+                if var row = fresh[staged[i].row.key] {
+                    row.portrait = nil
+                    staged[i].row = row
+                }
+                staged[i].y = y
+                y += staged[i].row.height
+            }
+            staging = staged
         }
         incoming = incoming.map { fresh[$0.key] ?? $0 }[...]
         prepared = 0
@@ -139,6 +156,19 @@ final class HomeScreen: CanvasPage {
         incoming += page.filter { known.insert($0.key).inserted }
         self.next = next.flatMap { visited.insert($0).inserted ? $0 : nil }
         message = rows.isEmpty && incoming.isEmpty ? emptyMessage : nil
+    }
+
+    /// A refreshed first page. The old rows stay on screen until the new ones are ready, then swap in one frame.
+    func reload(_ page: [FeedRow], profile header: ProfileHeader?, next: String?) {
+        generation += 1
+        known = []
+        incoming = page.filter { known.insert($0.key).inserted }[...]
+        staging = []
+        prepared = 0
+        if let header { incomingProfile = header }
+        visited = []
+        self.next = next.flatMap { visited.insert($0).inserted ? $0 : nil }
+        pagingFailed = false
     }
 
     private var emptyMessage: String {
@@ -185,15 +215,23 @@ final class HomeScreen: CanvasPage {
                     row.portrait = nil
                 }
                 incoming.removeFirst()
-                rows.append((bottom, row))
+                if let staged = staging { staging?.append((staged.last.map { $0.y + $0.row.height } ?? headerHeight, row)) } else { rows.append((bottom, row)) }
                 prepared = -1
             }
             prepared += 1
+        }
+        if let staging, incoming.isEmpty, incomingProfile == nil {
+            rows = staging
+            self.staging = nil
+            shifts.removeAll()
+            message = rows.isEmpty ? emptyMessage : nil
         }
         contentHeight = bottom + (next == nil || rows.isEmpty ? 0 : Self.pagerHeight)
     }
 
     private var bottom: CGFloat { rows.last.map { $0.y + $0.row.height } ?? headerHeight }
+
+    var isEmpty: Bool { rows.isEmpty && incoming.isEmpty && staging == nil }
 
     func fail() {
         pagingFailed = true
@@ -209,7 +247,7 @@ final class HomeScreen: CanvasPage {
 
     func step(dt: Float, viewportPt: CGSize, safeArea: UIEdgeInsets, now: CFTimeInterval) -> Bool {
         inset = safeArea.top
-        let wasPreparing = !incoming.isEmpty || incomingProfile != nil
+        let wasPreparing = !incoming.isEmpty || incomingProfile != nil || staging != nil
         prepareRows()
         let messageRoom: CGFloat = message == nil ? 0 : 160
         let size = CGSize(width: viewportPt.width, height: safeArea.top + contentHeight + messageRoom + safeArea.bottom)
