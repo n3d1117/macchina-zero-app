@@ -61,11 +61,12 @@ final class HomeScreen: CanvasPage {
         community = name.map { ($0, Wordmark.runs($0)) }
         tabs = name.map { ["/s/\($0)", "/s/\($0)?show=new", "/s/\($0)?show=comments", "/communities"] } ?? ["/", "/new", "/comments", "/communities"]
         selectedTab = tabs.firstIndex(of: path)
-        contentHeight = Pen.toolbarHeight(community: name != nil)
+        contentHeight = Pen.toolbarHeight(community: name != nil, tabs: !path.hasPrefix("/u/"))
         atlas.tracking[.semibold] = StoryRow.titleTracking
     }
 
-    private var toolbarHeight: CGFloat { Pen.toolbarHeight(community: community != nil) }
+    private var toolbarHeight: CGFloat { Pen.toolbarHeight(community: community != nil, tabs: !isProfile) }
+    private var isProfile: Bool { path.hasPrefix("/u/") }
     private var headerHeight: CGFloat { toolbarHeight + (profile?.height ?? 0) }
     private var show: String? { URLComponents(string: path)?.queryItems?.first { $0.name == "show" }?.value }
 
@@ -321,8 +322,10 @@ final class HomeScreen: CanvasPage {
         let width = viewportPt.width
         ctx.clearColor = pen.theme.paper
         if top > 0 { pen.fill(CGRect(x: 0, y: 0, width: width, height: top), Theme.night) }
-        if top + toolbarHeight > -pen.margin { pen.toolbar(width: width, y: top, selected: selectedTab, zoom: zoom, community: community) }
-        if let profile, top + headerHeight > -pen.margin { draw(profile, pen, width, top + toolbarHeight) }
+        if ctx.pagePt == nil {
+            if top + toolbarHeight > -pen.margin { pen.toolbar(width: width, y: top, selected: selectedTab.map(CGFloat.init), zoom: zoom, community: community, tabs: !isProfile) }
+            if let profile, top + headerHeight > -pen.margin { draw(profile, pen, width, top + toolbarHeight) }
+        }
 
         for i in firstVisible(at: -top - pen.margin)..<rows.count {
             let (y, row) = rows[i]
@@ -356,6 +359,15 @@ final class HomeScreen: CanvasPage {
         }
     }
 
+    var chromeHeight: CGFloat { toolbarHeight }
+    var chromeReach: CGFloat { max(headerHeight, toolbarHeight + 30) }
+
+    func chrome(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?, tab: CGFloat) {
+        let pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark, pressed: pressedID), width = viewportPt.width
+        if top + toolbarHeight > -pen.margin { pen.toolbar(width: width, y: top, selected: selectedTab == nil ? nil : tab, zoom: zoom, community: community, tabs: !isProfile) }
+        if let profile, top + headerHeight > -pen.margin { draw(profile, pen, width, top + toolbarHeight, tab: tab) }
+    }
+
     private func link(_ id: String, _ url: URL, _ rect: CGRect, label: String, _ pen: Pen, z: Int = 1) {
         links[id] = url
         pen.hit(id, rect, role: .link, label: label, z: z, radius: 4)
@@ -370,7 +382,7 @@ final class HomeScreen: CanvasPage {
         return low
     }
 
-    private func draw(_ header: ProfileHeader, _ pen: Pen, _ width: CGFloat, _ y: CGFloat) {
+    private func draw(_ header: ProfileHeader, _ pen: Pen, _ width: CGFloat, _ y: CGFloat, tab: CGFloat? = nil) {
         let theme = pen.theme, zoom = header.zoom
         pen.fill(CGRect(x: 0, y: y, width: width, height: header.height - 1), theme.tint)
         pen.fill(CGRect(x: 0, y: y + header.bar, width: width, height: 1), theme.line)
@@ -379,9 +391,8 @@ final class HomeScreen: CanvasPage {
         pen.ink(header.ink, dy: y)
         if let coin = header.coin { pen.image("coin", zoom.icon(16), at: CGPoint(x: coin.x, y: y + coin.y)) }
         if let external = header.external { pen.icon(.external, zoom.icon(16), at: CGPoint(x: external.x, y: y + external.y), theme.active) }
-        for tab in header.tabs where tab.current {
-            let w = tab.rect.width - 12
-            pen.fill(CGRect(x: tab.rect.minX + 6, y: y + tab.rect.midY + zoom.bar(5) + 4, width: w, height: 1), theme.ink)
+        if let line = Pen.slide(header.tabs.map(\.rect), to: tab ?? header.tabs.firstIndex(where: \.current).map(CGFloat.init)) {
+            pen.fill(CGRect(x: line.minX + 6, y: y + line.midY + zoom.bar(5) + 4, width: line.width - 12, height: 1), theme.ink)
         }
         pen.hit("profile", CGRect(x: 0, y: y, width: width, height: header.bar), role: .heading, label: header.label, isInteractive: false)
         if let bio = header.bio, let text = header.profile.bio { pen.hit("bio", bio.offsetBy(dx: 0, dy: y), role: .staticText, label: text, isInteractive: false) }
@@ -523,11 +534,19 @@ extension Pen {
         hit("account", CGRect(x: x - 6, y: y, width: width - x + 6, height: 39), label: account.name, value: "\(balance) streetcred", radius: 0, tint: Theme.nightText)
     }
 
-    static func toolbarHeight(community: Bool) -> CGFloat { community ? 123 : 79 }
+    static func toolbarHeight(community: Bool, tabs: Bool = true) -> CGFloat { tabs ? community ? 123 : 79 : 40 }
 
-    func toolbar(width: CGFloat, y: CGFloat, selected: Int?, zoom: Zoom, community: (name: String, mark: (rects: [CGRect], width: Int))? = nil) {
+    /// The rect a selection underline covers at a fractional tab position.
+    static func slide(_ rects: [CGRect], to position: CGFloat?) -> CGRect? {
+        guard let position, !rects.isEmpty else { return nil }
+        let p = min(max(0, position), CGFloat(rects.count - 1)), low = Int(p), t = p - CGFloat(low), a = rects[low], b = rects[min(low + 1, rects.count - 1)]
+        return CGRect(x: a.minX + (b.minX - a.minX) * t, y: a.minY + (b.minY - a.minY) * t, width: a.width + (b.width - a.width) * t, height: a.height + (b.height - a.height) * t)
+    }
+
+    /// Pushed pages pass `tabs: false` and keep only the top row.
+    func toolbar(width: CGFloat, y: CGFloat, selected: CGFloat?, zoom: Zoom, community: (name: String, mark: (rects: [CGRect], width: Int))? = nil, tabs showsTabs: Bool = true) {
         let pen = self, atlas = ctx.atlas
-        pen.fill(CGRect(x: 0, y: y, width: width, height: Pen.toolbarHeight(community: community != nil)), Theme.night)
+        pen.fill(CGRect(x: 0, y: y, width: width, height: Pen.toolbarHeight(community: community != nil, tabs: showsTabs)), Theme.night)
         pen.fill(CGRect(x: 0, y: y + 39, width: width, height: 1), Theme.nightLine)
 
         pen.icon(.search, 18, at: CGPoint(x: 27, y: y + 19.5), Theme.nightText)
@@ -544,6 +563,7 @@ extension Pen {
         case .member(let account): pen.account(account, width: width, y: y)
         }
 
+        guard showsTabs else { return }
         var tabs = y + 40
         if let community {
             pen.fill(CGRect(x: 0, y: tabs, width: width, height: 43), Theme.banner)
@@ -564,13 +584,16 @@ extension Pen {
         let size = min(zoom.icon(13), (width - 48) / 16)
         let advance = atlas.measureWidth(text: "0", role: .monoMedium, sizePt: size)
         let gap = min(26, (width - 26 - 25 * advance) / 3)
+        var lines: [CGRect] = []
         for (i, tab) in ["Top", "New", "Comments", "Communities"].enumerated() {
-            let w = CGFloat(tab.utf8.count) * advance
+            let w = CGFloat(tab.utf8.count) * advance, lit = Float(max(0, 1 - abs((selected ?? -9) - CGFloat(i))))
             if community != nil, i == 3 { pen.fill(CGRect(x: x - gap / 2, y: tabs + 12.5, width: 1, height: 14), Theme.tabDivider) }
-            pen.text(tab, x: x, middle: tabs + 19.5, .monoMedium, size, i == selected ? Theme.sun : Theme.nightText)
-            if i == selected { pen.fill(CGRect(x: x, y: tabs + 36, width: w, height: 3), Theme.sun) }
-            pen.hit("tab.\(i)", CGRect(x: x - gap / 2, y: tabs, width: w + gap, height: 39), role: .tab, label: tab, radius: 0, tint: Theme.nightText, isSelected: i == selected)
+            pen.text(tab, x: x, middle: tabs + 19.5, .monoMedium, size, Theme.nightText + (Theme.sun - Theme.nightText) * lit)
+            pen.hit("tab.\(i)", CGRect(x: x - gap / 2, y: tabs, width: w + gap, height: 39), role: .tab, label: tab, radius: 0, tint: Theme.nightText,
+                    isSelected: selected.map { Int($0.rounded()) } == i)
+            lines.append(CGRect(x: x, y: tabs + 36, width: w, height: 3))
             x += w + gap
         }
+        if let line = Pen.slide(lines, to: selected) { pen.fill(line, Theme.sun) }
     }
 }

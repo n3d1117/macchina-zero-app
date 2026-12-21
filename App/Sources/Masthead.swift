@@ -216,7 +216,11 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
         if !showsHistory { pen.icon(.back, 20, at: CGPoint(x: 23, y: top + 37 - 20 * collapse), Theme.nightText) }
         if state.depth == 1 { pen.hit("back", back, label: "Back", highlights: false) }
         pen.alpha = 1
-        pen.hit("title", CGRect(x: 56, y: top, width: 220, height: viewportPt.height - top), role: .heading, label: "Macchina Zero", isInteractive: false)
+        if state.depth == 1 {
+            pen.hit("home", CGRect(x: 48, y: top, width: 228 + shift, height: viewportPt.height - top), label: "Macchina Zero, Home", highlights: false)
+        } else {
+            pen.hit("title", CGRect(x: 56, y: top, width: 220, height: viewportPt.height - top), role: .heading, label: "Macchina Zero", isInteractive: false)
+        }
         if let mining = Session.shared.mining { draw(mining, pen, right: viewportPt.width - 10, middle: top + 33 - 13 * collapse) }
     }
 
@@ -238,6 +242,7 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
 
     func handleTap(id: String, pointPt: CGPoint) {
         if id == "back", let page = history.first { _ = pop(to: page) }
+        if id == "home", let root = history.last { _ = pop(to: root) }
     }
 
     // MARK: History

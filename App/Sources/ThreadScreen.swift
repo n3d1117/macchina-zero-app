@@ -9,10 +9,8 @@ final class ThreadScreen: CanvasPage {
     }
 
     var perform: (Action) -> Void = { _ in }
-    var tab: (String) -> Void = { _ in }
     var logIn: () -> Void = {}
     var showAccount: () -> Void = {}
-    private let community: (name: String, mark: (rects: [CGRect], width: Int))?
     var retry: () -> Void = {}
     private(set) var newest = false
     var layoutChanged: () -> Void = {}
@@ -68,7 +66,6 @@ final class ThreadScreen: CanvasPage {
         self.atlas = atlas
         self.scale = Float(scale)
         lead = StoryRow(story, width: width, scale: scale, zoom: zoom, now: Int(Date().timeIntervalSince1970), lead: true)
-        community = story.community.map { ($0, Wordmark.runs($0)) }
         count = story.commentCount
         if let name = lead.avatar, let portrait = lead.portrait, Sprites.avatars[name] == nil { Sprites.avatars[name] = portrait.source }
     }
@@ -179,11 +176,7 @@ final class ThreadScreen: CanvasPage {
 
     // MARK: Geometry
 
-    private var head: CGFloat { Pen.toolbarHeight(community: community != nil) }
-
-    private var tabs: [String] {
-        community.map { ["/s/\($0.name)", "/s/\($0.name)?show=new", "/s/\($0.name)?show=comments", "/communities"] } ?? ["/", "/new", "/comments", "/communities"]
-    }
+    private var head: CGFloat { Pen.toolbarHeight(community: false, tabs: false) }
 
     private var barTop: CGFloat {
         let top = head + lead.height
@@ -392,7 +385,7 @@ final class ThreadScreen: CanvasPage {
         var pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark, pressed: pressedID)
         let width = viewportPt.width
         ctx.clearColor = pen.theme.paper
-        if top + head > -pen.margin { pen.toolbar(width: width, y: top, selected: nil, zoom: zoom, community: community) }
+        if top + head > -pen.margin { pen.toolbar(width: width, y: top, selected: nil, zoom: zoom, tabs: false) }
         drawLead(pen, width, top + head)
 
         let shift = fold.map { $0.height * $0.openness } ?? 0
@@ -590,8 +583,6 @@ final class ThreadScreen: CanvasPage {
         case "retry": reload()
         case "login": logIn()
         case "account": showAccount()
-        case "community": tab(tabs[0])
-        case "tab": if let n = parts.last.flatMap({ Int($0) }), n < tabs.count { tab(tabs[n]) }
         case "sort": if (parts.last == "1") != newest { sort(!newest, jump: nil) }
         case "fold", "comment", "body", "reactions":
             if let i = parts.last.flatMap({ Int($0) }), i < rows.count {

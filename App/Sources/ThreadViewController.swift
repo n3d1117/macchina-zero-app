@@ -51,13 +51,12 @@ final class ThreadViewController: CanvasViewController {
             }
         }
         screen.retry = { [weak self] in self?.load() }
-        screen.tab = { [weak self] path in self?.switchTab(path) }
         screen.logIn = { [weak self] in self?.logIn() }
         screen.showAccount = { [weak self] in self?.showAccount() }
         screen.layoutChanged = { [weak self] in self?.layoutChanged() }
         if let comment { screen.jump(to: comment) }
         self.screen = screen
-        canvas.controller = screen
+        page = screen
         load()
     }
 

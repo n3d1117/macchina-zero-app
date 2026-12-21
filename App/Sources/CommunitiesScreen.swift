@@ -192,7 +192,7 @@ final class CommunitiesScreen: CanvasPage {
         let width = viewportPt.width
         ctx.clearColor = pen.theme.paper
         if top > 0 { pen.fill(CGRect(x: 0, y: 0, width: width, height: top), Theme.night) }
-        if top + Self.top > -pen.margin { pen.toolbar(width: width, y: top, selected: 3, zoom: zoom) }
+        if ctx.pagePt == nil, top + Self.top > -pen.margin { pen.toolbar(width: width, y: top, selected: 3, zoom: zoom) }
         let y = top + Self.top
         if let message {
             let retry = y + (layout?.height ?? 0)
@@ -225,6 +225,14 @@ final class CommunitiesScreen: CanvasPage {
             links["link.\(link.id)"] = link.url
             pen.hit("link.\(link.id)", rect, role: .link, label: link.label, z: 1, radius: 4)
         }
+    }
+
+    var chromeHeight: CGFloat { Self.top }
+    var chromeReach: CGFloat { Self.top + 30 }
+
+    func chrome(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?, tab: CGFloat) {
+        let pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark, pressed: pressedID)
+        if top + Self.top > -pen.margin { pen.toolbar(width: viewportPt.width, y: top, selected: tab, zoom: zoom) }
     }
 
     private func index(_ id: String, _ prefix: String) -> Int? {
@@ -288,7 +296,7 @@ final class CommunitiesViewController: CanvasViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "Communities"
-        canvas.controller = screen
+        page = screen
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: CommunitiesViewController, _) in
             self.screen.zoom = Zoom(self.traitCollection)
             self.relayout()
@@ -303,11 +311,16 @@ final class CommunitiesViewController: CanvasViewController {
 
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        sessionChanged()
         canvas.requestRender()
     }
 
     override func viewIsAppearing(_ animated: Bool) {
         super.viewIsAppearing(animated)
+        begin(from: self)
+    }
+
+    override func begin(from page: CanvasViewController) {
         guard !hasAppeared else { return }
         hasAppeared = true
         load("/communities")

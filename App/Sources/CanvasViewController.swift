@@ -10,9 +10,15 @@ protocol CanvasPage: ZeroKitIOSPageController {
     func browsed(_ id: String)
     func selectable(_ id: String) -> Selectable?
     func scrollCode(_ block: CodeBlock, to offset: CGFloat)
+    func chrome(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?, tab: CGFloat)
+    var chromeHeight: CGFloat { get }
+    var chromeReach: CGFloat { get }
 }
 
 extension CanvasPage {
+    func chrome(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?, tab: CGFloat) {}
+    var chromeHeight: CGFloat { 0 }
+    var chromeReach: CGFloat { chromeHeight }
     func browsed(_ id: String) {}
     func selectable(_ id: String) -> Selectable? { nil }
     func scrollCode(_ block: CodeBlock, to offset: CGFloat) {}
@@ -61,10 +67,19 @@ final class CanvasScrollView: UIScrollView {
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === panGestureRecognizer, code.claims(panGestureRecognizer) { return false }
+        if gestureRecognizer === panGestureRecognizer, (superview as? Pager)?.isScrollEnabled == true,
+           case let velocity = panGestureRecognizer.velocity(in: self), abs(velocity.x) > abs(velocity.y) { return false }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
+    private(set) var stopped: TimeInterval = -1
+
+    /// A gliding scroll view claims the next touch before it moves, which would lock out a sideways swipe. Stop the glide first, as the touch would.
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        if isDecelerating, (superview as? Pager)?.isScrollEnabled == true, let event {
+            setContentOffset(contentOffset, animated: false)
+            stopped = event.timestamp
+        }
         guard let hit = super.hitTest(point, with: event) else { return nil }
         guard hit === self || (hit as? TextHost)?.hasSelection == false else { return hit }
         return target(point) ?? self
@@ -88,11 +103,14 @@ final class CanvasScrollView: UIScrollView {
     }
 }
 
-class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate, UIContextMenuInteractionDelegate, SFSafariViewControllerDelegate {
+class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate, UIContextMenuInteractionDelegate, SFSafariViewControllerDelegate, ZeroKitIOSPageController {
     let canvas = try! ZeroKitIOSCanvasView { name, size, _, scale in
         MainActor.assumeIsolated { Sprites.rasterize(name, size, scale) }
     }
     let scrollView = CanvasScrollView()
+    let pager = Pager()
+    private(set) var tabs: Tabs?
+    private(set) var tabIndex = 0
     private let textHost = TextHost()
     private var highlight: Task<Void, Never>?
     private var flash: Task<Void, Never>?
@@ -102,7 +120,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     private var menuRegions: [String] = []
     private var opening: Task<Void, Never>?
 
-    var page: (any CanvasPage)? { canvas.controller as? any CanvasPage }
+    var page: (any CanvasPage)?
     var subtitle: String? { nil }
     var address: String? { nil }
     var isSelecting: Bool { textHost.hasSelection }
@@ -113,6 +131,25 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        canvas.controller = self
+        canvas.rendersOnChangeOnly = true
+        if tabs == nil, let address, case let paths = Tabs.paths(for: address), let i = paths.firstIndex(of: address) { join(Tabs(paths, self, at: i), at: i) }
+        pager.allows = { [weak self] in self?.pages($0) ?? false }
+        pager.began = { [weak self] in
+            guard let self else { return }
+            highlight?.cancel()
+            cancelOpening()
+            canvas.pressedID = nil
+            scrollView.setContentOffset(scrollView.contentOffset, animated: false)
+            scrollView.showsVerticalScrollIndicator = false
+            if let next = tabs?.page($0, from: self) { align(next) }
+        }
+        pager.moved = { [weak self] in self?.canvas.requestRender() }
+        pager.settled = { [weak self] in
+            guard let self else { return }
+            scrollView.showsVerticalScrollIndicator = true
+            if $0 != tabIndex { tabs?.show($0, from: self) }
+        }
         scrollView.delegate = self
         scrollView.alwaysBounceVertical = true
         scrollView.contentInsetAdjustmentBehavior = .never
@@ -128,7 +165,8 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         scrollView.addGestureRecognizer(scrollView.code.panGestureRecognizer)
         scrollView.code.find = { [weak self] in self?.code(at: $0) }
         scrollView.code.moved = { [weak self] in self?.codeMoved($0, to: $1) }
-        view.addSubview(scrollView)
+        view.addSubview(pager)
+        pager.addSubview(scrollView)
         canvas.onAccessibilityScroll = { [weak self] in self?.scroll($0) ?? false }
         canvas.onAccessibilityFocus = { [weak self] in self?.reveal($0) }
         canvas.accessibilityActions = { [weak self] in self?.accessibilityActions(for: $0) ?? [] }
@@ -136,7 +174,9 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        scrollView.frame = view.bounds
+        pager.frame = view.bounds
+        pager.fit(view.bounds.size)
+        scrollView.frame = CGRect(origin: CGPoint(x: CGFloat(tabIndex) * view.bounds.width, y: 0), size: view.bounds.size)
         scrollView.verticalScrollIndicatorInsets = view.safeAreaInsets
     }
 
@@ -148,10 +188,131 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { canvas.pressedID = nil }
 
+    override func viewWillAppear(_ animated: Bool) {
+        super.viewWillAppear(animated)
+        traitOverrides.remove(UITraitDisplayScale.self)
+        traitOverrides.remove(UITraitPreferredContentSizeCategory.self)
+    }
+
+    override func didMove(toParent parent: UIViewController?) {
+        super.didMove(toParent: parent)
+        if parent == nil { tabs?.left() }
+    }
+
+    // MARK: Tabs
+
+    func join(_ tabs: Tabs, at index: Int) {
+        self.tabs = tabs
+        tabIndex = index
+        pager.count = tabs.paths.count
+        pager.index = index
+    }
+
+    /// Readies a sibling tab off screen, so it can be drawn mid-swipe.
+    func prefetch(like page: CanvasViewController) {
+        traitOverrides.displayScale = page.traitCollection.displayScale
+        traitOverrides.preferredContentSizeCategory = page.traitCollection.preferredContentSizeCategory
+        view.frame = page.view.bounds
+        view.layoutIfNeeded()
+        begin(from: page)
+    }
+
+    func begin(from page: CanvasViewController) {}
+
+    private func pages(_ pan: UIPanGestureRecognizer) -> Bool {
+        guard jump == nil, !textHost.hasSelection, !scrollView.code.claims(pan) else { return false }
+        return !(tabIndex == 0 && pan.velocity(in: view).x > 0 && (navigationController?.viewControllers.count ?? 0) > 1)
+    }
+
+    var canPageBack: Bool { pager.isScrollEnabled && pager.position > 0.001 }
+
+    /// Scrolls a sibling so the shared chrome sits exactly where it does here: matched while the chrome shows, else just past it.
+    func align(_ other: CanvasViewController) {
+        guard let page, let theirs = other.page else { return }
+        let reach = max(page.chromeReach, theirs.chromeReach), mine = max(0, scrollView.contentOffset.y), current = other.scrollView.contentOffset.y
+        let target = mine < reach ? mine : max(current, reach)
+        if abs(target - current) > 0.5 { other.scrollView.contentOffset.y = target }
+    }
+
+    private func shown(_ i: Int) -> CanvasViewController? { i == tabIndex ? self : tabs?.page(i, from: self) }
+
+    private var jump: (from: Int, to: Int, start: CFTimeInterval)?
+    private var wasAnimating = false
+
+    /// Slides to a tapped tab. Like a far jump in Rally, only the two pages move, while the underline crosses every tab between.
+    private func slide(to i: Int) {
+        guard let tabs, jump == nil, !pager.isMoving, let next = tabs.page(i, from: self) else { return }
+        cancelOpening()
+        guard !UIAccessibility.isReduceMotionEnabled else { return tabs.show(i, from: self) }
+        highlight?.cancel()
+        canvas.pressedID = nil
+        scrollView.setContentOffset(scrollView.contentOffset, animated: false)
+        scrollView.showsVerticalScrollIndicator = false
+        align(next)
+        jump = (tabIndex, i, 0)
+        canvas.requestRender()
+    }
+
+    private var isSliding: Bool { jump != nil || (tabs != nil && pager.isMoving) }
+
+    /// The pages on screen, each with its offset in page widths, and the underline's tab position.
+    private var slide: (pages: [(index: Int, offset: CGFloat)], tab: CGFloat) {
+        if let jump {
+            let t = min(1, (CACurrentMediaTime() - jump.start) / 0.32), eased = 1 - pow(1 - t, 3), direction: CGFloat = jump.to > jump.from ? 1 : -1
+            return ([(jump.from, -direction * eased), (jump.to, direction * (1 - eased))], CGFloat(jump.from) + CGFloat(jump.to - jump.from) * eased)
+        }
+        guard tabs != nil, pager.isMoving else { return ([(tabIndex, 0)], CGFloat(tabIndex)) }
+        let position = pager.position, low = Int(position.rounded(.down))
+        return ([low, low + 1].filter { $0 >= 0 && $0 < pager.count && abs(CGFloat($0) - position) < 0.999 }.map { ($0, CGFloat($0) - position) }, min(max(0, position), CGFloat(pager.count - 1)))
+    }
+
+    func step(dt: Float, viewportPt: CGSize, safeArea: UIEdgeInsets, now: CFTimeInterval) -> Bool {
+        var animating = false
+        if jump?.start == 0 { jump?.start = CACurrentMediaTime() }
+        for (i, _) in slide.pages {
+            guard let shown = shown(i) else { continue }
+            if shown !== self { align(shown) }
+            animating = (shown.page?.step(dt: dt, viewportPt: viewportPt, safeArea: safeArea, now: now) ?? false) || animating
+        }
+        if let jump, CACurrentMediaTime() - jump.start >= 0.32 {
+            Task { @MainActor [weak self] in
+                guard let self, self.jump != nil else { return }
+                self.jump = nil
+                scrollView.showsVerticalScrollIndicator = true
+                tabs?.show(jump.to, from: self)
+            }
+        }
+        defer { wasAnimating = animating || isSliding }
+        return animating || isSliding || wasAnimating
+    }
+
+    func buildScene(ctx: RenderContext, viewportPt: CGSize, safeArea: UIEdgeInsets, scale: Float, isLightMode: Bool, activeTouchPt: CGPoint?, pressedID: String?) {
+        guard let page else { return }
+        guard isSliding else {
+            return page.buildScene(ctx: ctx, viewportPt: viewportPt, safeArea: safeArea, scale: scale, isLightMode: isLightMode, activeTouchPt: activeTouchPt, pressedID: pressedID)
+        }
+        let width = viewportPt.width, screen = CGRect(origin: .zero, size: viewportPt), slide = slide
+        for (i, offset) in slide.pages {
+            guard let shown = shown(i), let other = shown.page else { continue }
+            let shift = offset * width
+            let band = CGRect(x: shift, y: 0, width: width, height: viewportPt.height).intersection(screen)
+            guard !band.isEmpty else { continue }
+            ctx.page(band, shift: shift, hits: shown === self)
+            other.draw(ctx, viewportPt, top: safeArea.top - shown.scrollView.contentOffset.y, isLightMode: isLightMode, pressedID: shown === self ? pressedID : nil)
+        }
+        ctx.page(nil, shift: 0)
+        let offset = scrollView.contentOffset.y
+        page.chrome(ctx, viewportPt, top: safeArea.top - offset, isLightMode: isLightMode, pressedID: pressedID, tab: slide.tab)
+        let past = Float(min(1, max(0, (offset - page.chromeHeight) / 30)))
+        Masthead.edge(ctx, safeArea: safeArea, offset: offset, tint: Theme.night + (ctx.clearColor - Theme.night) * past)
+    }
+
+    func handleTap(id: String, pointPt: CGPoint) { page?.handleTap(id: id, pointPt: pointPt) }
+
     // MARK: Touch
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        touchedWhileGliding = scrollView.isDecelerating || scrollView.code.isDecelerating || scrollView.code.stopped == touch.timestamp
+        touchedWhileGliding = scrollView.isDecelerating || isSliding || scrollView.code.isDecelerating || scrollView.code.stopped == touch.timestamp || scrollView.stopped == touch.timestamp
         touchedWhileSelecting = textHost.hasSelection
         return true
     }
@@ -330,6 +491,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
             scrollView.setContentOffset(.zero, animated: true)
             return
         }
+        if let i = tabs?.paths.firstIndex(of: path) { return slide(to: i) }
         func base(_ path: String?) -> Substring? { path?.split(separator: "?").first.flatMap { $0.hasPrefix("/s/") || $0.hasPrefix("/u/") ? $0 : nil } }
         var stack = navigationController.viewControllers
         if let mine = base(address), mine == base(path) {
@@ -346,6 +508,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     override func viewDidDisappear(_ animated: Bool) {
         super.viewDidDisappear(animated)
         opening?.cancel()
+        jump = nil
     }
 
     isolated deinit { opening?.cancel() }
@@ -491,6 +654,11 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     }
 
     private func scroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
+        if direction == .left || direction == .right {
+            guard let tabs, case let i = tabIndex + (direction == .left ? 1 : -1), tabs.paths.indices.contains(i) else { return false }
+            tabs.show(i, from: self)
+            return true
+        }
         let step = (view.bounds.height - view.safeAreaInsets.top) * 0.85
         let moved = switch direction {
         case .down, .previous: move(to: scrollView.contentOffset.y - step)

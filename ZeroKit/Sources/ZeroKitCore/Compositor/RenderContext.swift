@@ -515,6 +515,20 @@ public final class RenderContext {
     public var clearColor = SIMD4<Float>(0.048, 0.052, 0.064, 1.0)
     public var isAnimating: Bool = false
 
+    /// Shifts everything drawn sideways and clips it to `pagePt`, so one canvas can draw two pages mid-swipe.
+    public private(set) var pagePt: CGRect?
+    public private(set) var shiftPt: CGFloat = 0
+    private var shiftPx: Float = 0
+    private var dropsHits = false
+
+    /// `hits: false` draws a page that can't be touched or read by VoiceOver, such as one sliding in.
+    public func page(_ rect: CGRect?, shift: CGFloat, hits: Bool = true) {
+        pagePt = rect
+        dropsHits = !hits
+        shiftPx = (Float(shift) * scale).rounded()
+        shiftPt = CGFloat(shiftPx / scale)
+    }
+
     private var layerUI: [[UIInstanceGPU]] = Array(repeating: [], count: RenderLayer.allCases.count)
     private var layerCards: [[CardDrawCommand]] = Array(repeating: [], count: RenderLayer.allCases.count)
     private var layerGlyphs: [[[GlyphInstanceGPU]]] = Array(repeating: [], count: RenderLayer.allCases.count)
@@ -612,6 +626,7 @@ public final class RenderContext {
 
         clearColor = palette.canvasBg
         isAnimating = false
+        page(nil, shift: 0)
     }
 
     public func finishScene() -> RenderScene {
@@ -649,7 +664,13 @@ public final class RenderContext {
     // MARK: - Registration Helpers
 
     public func registerHit(_ region: HitRegion) {
-        hitRegions.append(region)
+        guard !dropsHits else { return }
+        guard let page = pagePt else { return hitRegions.append(region) }
+        let rect = region.rectPt.offsetBy(dx: shiftPt, dy: 0)
+        guard rect.intersects(page) else { return }
+        hitRegions.append(HitRegion(id: region.id, rectPt: rect, clipRectPt: region.clipRectPt.map { $0.offsetBy(dx: shiftPt, dy: 0).intersection(page) } ?? page,
+                                    zOrder: region.zOrder, role: region.role, label: region.label, value: region.value, groupID: region.groupID,
+                                    isSelected: region.isSelected, isEnabled: region.isEnabled, isInteractive: region.isInteractive))
     }
 
     public func registerScrollbar(_ geom: ScrollbarGeometry) {
@@ -663,7 +684,7 @@ public final class RenderContext {
     @inline(__always)
     public func toPx(_ r: CGRect) -> SIMD4<Float> {
         SIMD4<Float>(
-            Float(r.origin.x) * scale,
+            Float(r.origin.x) * scale + shiftPx,
             Float(r.origin.y) * scale,
             Float(r.size.width) * scale,
             Float(r.size.height) * scale
@@ -672,7 +693,8 @@ public final class RenderContext {
 
     @inline(__always)
     public func toClipPx(_ clipPt: CGRect?) -> SIMD4<Float> {
-        guard let c = clipPt else { return .zero }
+        guard var c = clipPt ?? pagePt.map({ $0.offsetBy(dx: -shiftPt, dy: 0) }) else { return .zero }
+        if let page = pagePt { c = c.intersection(page.offsetBy(dx: -shiftPt, dy: 0)) }
         // CRITICAL: A non-nil empty/null clip rect (e.g. from `cardRect.intersection(viewport)` when scrolled offscreen)
         // MUST reject all fragments rather than collapsing to `.zero` (which the shader treats as unclipped!).
         if c.isNull || c.isEmpty || c.width <= 0 || c.height <= 0 {
@@ -986,7 +1008,7 @@ public final class RenderContext {
         let clipPx = toClipPx(clipPt)
         let finalColor = SIMD4<Float>(color.x, color.y, color.z, color.w * opacity)
         let baselineYPx = floorf((yPt + shaped.ascentPt) * scale + 0.502)
-        let originXPx = floorf(xPt * scale + 0.502)
+        let originXPx = floorf(xPt * scale + 0.502) + shiftPx
         let vMode = Float(vibrancy.rawValue)
         let layerIdx = layer.rawValue
 
@@ -1062,12 +1084,12 @@ public final class RenderContext {
             // Preserve exact subpixel center during continuous GPU scale animations (zero 0.5px parity jitter)
             gw = e.widthPt * effScale
             gh = e.heightPt * effScale
-            gx = centerXPt * scale - gw * 0.5
+            gx = centerXPt * scale - gw * 0.5 + shiftPx
             gy = centerYPt * scale - gh * 0.5
         } else {
             gw = (e.widthPt * scale).rounded()
             gh = (e.heightPt * scale).rounded()
-            gx = (centerXPt * scale - gw * 0.5).rounded()
+            gx = (centerXPt * scale - gw * 0.5).rounded() + shiftPx
             gy = (centerYPt * scale - gh * 0.5).rounded()
         }
         let inst = GlyphInstanceGPU(

@@ -5,7 +5,7 @@ import ZeroKitIOS
 final class HomeViewController: CanvasViewController {
     private lazy var screen = HomeScreen(path: path, atlas: canvas.renderContext.atlas, scale: traitCollection.displayScale, zoom: Zoom(traitCollection), scrollView: scrollView)
     private let client = MZClient()
-    private var path: String
+    private let path: String
     private var loading: Task<Void, Never>?
     private var refitting: Task<Void, Never>?
     private var hasAppeared = false
@@ -30,7 +30,7 @@ final class HomeViewController: CanvasViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        canvas.controller = screen
+        page = screen
         title = name
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: HomeViewController, _) in self.refit() }
         screen.loadNext = { [weak self] path in self?.load(path) }
@@ -43,7 +43,7 @@ final class HomeViewController: CanvasViewController {
             }
         }
         screen.go = { [weak self] url in self?.open(url) }
-        screen.tab = { [weak self] path in self?.select(path) }
+        screen.tab = { [weak self] path in self?.switchTab(path) }
     }
 
     override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -68,21 +68,16 @@ final class HomeViewController: CanvasViewController {
         load(path)
     }
 
-    private func select(_ target: String) {
-        guard target != path, path.hasPrefix("/u/"), target.split(separator: "?").first == path.split(separator: "?").first,
-              let profile = screen.profileModel else { return switchTab(target) }
-        cancelOpening()
-        loading?.cancel()
-        loading = nil
-        path = target
-        let width = view.bounds.width, scale = traitCollection.displayScale, zoom = screen.zoom
+    override func begin(from page: CanvasViewController) {
+        guard !hasAppeared else { return }
+        hasAppeared = true
+        guard let profile = (page as? HomeViewController)?.screen.profileModel else { return load(path) }
+        let width = view.bounds.width, scale = traitCollection.displayScale, zoom = screen.zoom, path = path
         loading = Task {
-            let header = await HomeScreen.layout([], profile: profile, path: target, width: width, scale: scale, zoom: zoom).profile
-            guard !Task.isCancelled, let header else { return }
-            screen.show(target, profile: header)
+            let header = await HomeScreen.layout([], profile: profile, path: path, width: width, scale: scale, zoom: zoom).profile
+            if let header { screen.show(path, profile: header) }
             loading = nil
-            canvas.requestRender()
-            load(target)
+            load(path)
         }
     }
 
