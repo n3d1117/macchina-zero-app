@@ -1,9 +1,25 @@
+import Foundation
+
 public enum MZParser {
     public static func feed(_ html: some Collection<UInt8>) throws(ParseError) -> FeedPage { try run(html) { p throws(ParseError) in try p.feed() } }
     public static func thread(_ html: some Collection<UInt8>) throws(ParseError) -> ThreadPage { try run(html) { p throws(ParseError) in try p.thread() } }
     public static func profile(_ html: some Collection<UInt8>) throws(ParseError) -> ProfilePage { try run(html) { p throws(ParseError) in try p.profile() } }
     public static func communities(_ html: some Collection<UInt8>) throws(ParseError) -> CommunitiesPage { try run(html) { p throws(ParseError) in try p.communities() } }
     public static func viewer(_ html: some Collection<UInt8>) throws(ParseError) -> Viewer { try run(html) { p throws(ParseError) in try p.viewer() } }
+
+    public static func vote(_ html: some Collection<UInt8>) throws(ParseError) -> VoteResult { try run(html) { p throws(ParseError) in try p.vote() } }
+
+    /// The text of a page's notice, as the site's toasts show it.
+    public static func notice(_ html: some Collection<UInt8>) -> String? {
+        let page = String(decoding: Array(html), as: UTF8.self)
+        guard let start = page.range(of: "<p class=\"notice\">"), let end = page.range(of: "</p>", range: start.upperBound..<page.endIndex) else { return nil }
+        var text = String(page[start.upperBound..<end.lowerBound])
+        if let link = text.range(of: "<a ") { text = String(text[..<link.lowerBound]) }
+        text = text.replacing(/<[^>]*>/, with: "").replacing(/\s+/, with: " ")
+        for (entity, char) in [("&rsquo;", "’"), ("&#39;", "'"), ("&#34;", "\""), ("&quot;", "\""), ("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&")] { text = text.replacing(entity, with: char) }
+        text = text.trimmingCharacters(in: .whitespaces)
+        return text.isEmpty ? nil : text
+    }
 
     public static func markdown(fromBody html: some Collection<UInt8>) -> String {
         let result = try? run(html) { p throws(ParseError) in

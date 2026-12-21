@@ -3,7 +3,7 @@ import UIKit
 import ZeroKitIOS
 
 final class ThreadViewController: CanvasViewController {
-    private let story: Story
+    private var story: Story
     private let comment: Int?
     private let newest: Bool
     private var screen: ThreadScreen?
@@ -48,7 +48,7 @@ final class ThreadViewController: CanvasViewController {
 
     override func siblings() -> Tabs? {
         let story = story
-        return Tabs(["Thread", "Newest"], self, at: newest ? 1 : 0) { ThreadViewController(story: story, newest: $0 == 1) }
+        return Tabs(["Thread", "Newest"], self, at: newest ? 1 : 0) { [weak self] in ThreadViewController(story: self?.story ?? story, newest: $0 == 1) }
     }
 
     override func begin(from page: CanvasViewController) { start(like: (page as? ThreadViewController)?.screen) }
@@ -66,6 +66,12 @@ final class ThreadViewController: CanvasViewController {
         screen.showAccount = { [weak self] in self?.showAccount() }
         screen.layoutChanged = { [weak self] in self?.layoutChanged() }
         screen.sort = { [weak self] in self?.sort($0, jump: $1) }
+        screen.vote = { [weak self] id, request, done in
+            self?.vote(id, request) {
+                done()
+                self?.canvas.requestRender()
+            }
+        }
         if let comment { screen.jump(to: comment) }
         self.screen = screen
         page = screen
@@ -105,6 +111,35 @@ final class ThreadViewController: CanvasViewController {
             self?.refitting = nil
             self?.canvas.requestRender()
         }
+    }
+
+    override func viewerChanged() { Task { _ = await refresh() } }
+
+    override func apply(_ id: Int, _ result: VoteResult) {
+        guard let screen else { return }
+        let revised = screen.revised(id, result)
+        let width = view.bounds.width, scale = traitCollection.displayScale, zoom = screen.zoom, now = Int(Date().timeIntervalSince1970)
+        if let story = revised.story {
+            self.story = story
+            Task {
+                let row = await Self.lead(story, width: width, scale: scale, zoom: zoom, now: now)
+                screen.replace(lead: row)
+                canvas.requestRender()
+            }
+        }
+        if let comment = revised.comment {
+            var layout = ThreadLayout(width: width, scale: scale, zoom: zoom, now: now)
+            layout.names = revised.names
+            Task {
+                let (_, rows) = await Self.refit(ThreadScreen.Stale(body: nil, comments: [comment], names: revised.names), layout)
+                screen.replace(body: nil, comments: rows)
+                canvas.requestRender()
+            }
+        }
+    }
+
+    @concurrent private static func lead(_ story: Story, width: CGFloat, scale: CGFloat, zoom: Zoom, now: Int) async -> StoryRow {
+        StoryRow(story, width: width, scale: scale, zoom: zoom, now: now, lead: true)
     }
 
     @concurrent private static func refit(_ stale: ThreadScreen.Stale, _ layout: ThreadLayout) async -> (LeadBody?, [CommentLayout]) {
@@ -155,6 +190,7 @@ final class ThreadViewController: CanvasViewController {
             try await MZClient().thread(id, newest: newest, isolation: nil) { update in
                 switch update {
                 case .header(let header):
+                    if let story = header.story { continuation.yield(.lead(StoryRow(story, width: width, scale: scale, zoom: zoom, now: now, lead: true))) }
                     continuation.yield(.body(layout.body(header.markdown), count: header.commentCount))
                 case .comments(let comments):
                     continuation.yield(.comments(layout.comments(comments)))

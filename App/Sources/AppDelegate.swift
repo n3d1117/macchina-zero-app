@@ -33,6 +33,7 @@ final class Window: UIWindow {
 
 final class Navigation: UINavigationController, UIGestureRecognizerDelegate, UINavigationControllerDelegate {
     private(set) lazy var masthead = Masthead(self)
+    let toast = Toast()
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -42,6 +43,7 @@ final class Navigation: UINavigationController, UIGestureRecognizerDelegate, UIN
         delegate = self
         additionalSafeAreaInsets.top = Masthead.height
         view.addSubview(masthead.canvas)
+        view.addSubview(toast.canvas)
         Session.shared.start(isReading: { [weak self] in !(self?.presentedViewController is SFSafariViewController) && UIApplication.shared.applicationState != .background }) { [weak self] in
             guard let self else { return }
             masthead.canvas.requestRender()
@@ -56,6 +58,8 @@ final class Navigation: UINavigationController, UIGestureRecognizerDelegate, UIN
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
         view.bringSubviewToFront(masthead.canvas)
+        view.bringSubviewToFront(toast.canvas)
+        toast.layout(view.bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: view.safeAreaInsets.bottom, right: 0)))
         masthead.layout(width: view.bounds.width, inset: view.window?.safeAreaInsets.top ?? 0)
     }
 

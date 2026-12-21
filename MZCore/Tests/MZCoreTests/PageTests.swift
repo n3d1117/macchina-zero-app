@@ -207,3 +207,51 @@ struct PageTests {
         }
     }
 }
+
+private let up = #"<svg class="icon" aria-hidden="true" viewBox="0 0 16 16"><path d=""/></svg>"#
+
+struct VoteTests {
+    private func ballot(_ score: String) throws -> Ballot {
+        let html = #"<main id="main"><article class="story" id="i9">"# + score + #"<b>4</b></div><h1><a class="headline" href="/item/9/x">T</a></h1><div class="meta">"#
+            + byline("ottavia") + #"<a href="/item/9/x" title="19 Dec 2026, 17:49 UTC">1h ago</a></div></article></main>"#
+        let story = try #require(try MZParser.feed(Array(html.utf8)).stories.first)
+        #expect(story.score == 4)
+        return story.ballot
+    }
+
+    @Test func ballots() throws {
+        #expect(try ballot(#"<div class="score "><form method="post" action="/vote" data-inline><button name="action" value="up" aria-label="Upvote for 2 streetcred">"# + up
+            + #"</button><button name="action" class="down-arrow" value="down" data-cost="3" aria-label="Downvote for 3 streetcred">"# + up + "</button></form>")
+            == Ballot(state: .open, cost: 3))
+        #expect(try ballot(#"<div class="score up"><form><button name="action" value="undo" aria-label="Undo vote for a refund of 2 streetcred" data-tip="Undo · refund 2 streetcred">"#
+            + up + #"</button></form><button type="button" disabled class="down-arrow" aria-label="Downvote">"# + up + "</button>")
+            == Ballot(mark: .up, state: .undo, cost: 2))
+        #expect(try ballot(#"<div class="score down"><span>"# + up + #"</span><button type="button" disabled aria-label="Upvote">"# + up + "</button>")
+            == Ballot(mark: .down, state: .locked))
+        #expect(try ballot(#"<div class="score "><span title="Voting is closed">"# + up + "</span>") == Ballot(state: .locked))
+        #expect(try ballot(#"<div class="score "><button type="button" disabled aria-label="Upvote">"# + up + #"</button><button type="button" disabled class="down-arrow" aria-label="Downvote">"# + up + "</button>")
+            == Ballot(state: .disabled))
+        #expect(try ballot(#"<div class="score "><a href="/login?next=%2F" title="Log in to upvote">"# + up + "</a>") == Ballot(state: .guest))
+    }
+
+    @Test func fragment() throws {
+        let html = #"<div data-result="love" data-balance="41" data-paid="0"><div class="score "><form><button name="action" value="up">"# + up + "</button></form><b>-1</b></div>"
+            + #"<div class="reactions"><span class="reaction-counts" role="group" aria-label="Reactions"><span role="img" data-tip="Fun" aria-label="Fun, 3">"#
+            + ##"<svg class="reaction-icon"><use href="/static/reactions.svg?v=3#fun"></use></svg>3</span><span role="img" class="mine" data-tip="Love · yours">"##
+            + ##"<svg class="reaction-icon"><use href="/static/reactions.svg?v=3#love"></use></svg>1</span></span><form method="post" action="/vote" data-inline>"##
+            + #"<details class="reaction-picker" name="reactions"><summary aria-label="React · You chose Love">"# + up + "</summary></details></form></div><div class=\"actions\"></div></div>"
+        let vote = try MZParser.vote(Array(html.utf8))
+        #expect(vote.result == "love")
+        #expect(vote.balance == 41)
+        #expect(vote.score == -1)
+        #expect(vote.ballot.state == .open)
+        #expect(vote.reactions == [.init(kind: .fun, count: 3), .init(kind: .love, count: 1)])
+        #expect(vote.mine == .love)
+        #expect(vote.canReact)
+    }
+
+    @Test func notice() {
+        let html = #"<p class="notice"><span data-vote-help><strong>Not enough streetcred.</strong> This vote costs 3.\#n      Keep reading to earn streetcred automatically.\#n      <a href="/about#mining">How it works</a></span></p>"#
+        #expect(MZParser.notice(Array(html.utf8)) == "Not enough streetcred. This vote costs 3. Keep reading to earn streetcred automatically.")
+    }
+}

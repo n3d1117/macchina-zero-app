@@ -174,7 +174,18 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         canvas.onAccessibilityScroll = { [weak self] in self?.scroll($0) ?? false }
         canvas.onAccessibilityFocus = { [weak self] in self?.reveal($0) }
         canvas.accessibilityActions = { [weak self] in self?.accessibilityActions(for: $0) ?? [] }
+        NotificationCenter.default.addObserver(self, selector: #selector(voteChanged), name: Votes.changed, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(viewerChanged), name: Session.viewerChanged, object: nil)
     }
+
+    @objc func viewerChanged() {}
+
+    @objc private func voteChanged(_ note: Notification) {
+        guard let id = note.userInfo?["id"] as? Int, let result = note.userInfo?["result"] as? VoteResult else { return }
+        apply(id, result)
+    }
+
+    func apply(_ id: Int, _ result: VoteResult) {}
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()

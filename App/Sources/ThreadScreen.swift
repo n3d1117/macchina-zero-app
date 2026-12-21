@@ -15,6 +15,13 @@ final class ThreadScreen: CanvasPage {
     var sort: (Bool, Int?) -> Void = { _, _ in }
     let newest: Bool
     var layoutChanged: () -> Void = {}
+    var vote: (Int, Votes.Request, @escaping () -> Void) -> Void = { _, _, _ in }
+    /// The comment whose reaction panel is open.
+    private var picking: Int? { didSet { if picking != oldValue { choosing = nil } } }
+    /// The reaction sent from the open panel, lit until the site answers.
+    private var choosing: ReactionKind?
+    /// The comment and reaction whose label shows, like the site's hover tip.
+    private var tip: (id: Int, n: Int)?
     private var safeArea = UIEdgeInsets.zero
     private let scrollView: UIScrollView
     private let atlas: GlyphAtlas
@@ -80,6 +87,7 @@ final class ThreadScreen: CanvasPage {
 
     func receive(_ batch: ThreadBatch) {
         switch batch {
+        case .lead(let row): replace(lead: row)
         case .body(let body, let count):
             incomingBody = body
             prepared = 0
@@ -99,6 +107,7 @@ final class ThreadScreen: CanvasPage {
         state = .loading
         glide = nil
         rows = []; collapsed = []; ends = []; open = []; incoming = []; incomingBody = nil; links = [:]; shifts = [:]
+        picking = nil; tip = nil
         visible = []; tops = []; bottom = 0
         prepared = 0; fold = nil; needsLayout = true
     }
@@ -117,6 +126,7 @@ final class ThreadScreen: CanvasPage {
 
     func fits(_ batch: ThreadBatch) -> Bool {
         switch batch {
+        case .lead(let row): row.zoom == zoom
         case .body(let body, _): body.zoom == zoom
         case .comments(let list): list.first.map { $0.zoom == zoom } ?? true
         case .done, .failed: true
@@ -363,6 +373,7 @@ final class ThreadScreen: CanvasPage {
     }
 
     private func toggle(_ i: Int, now: CFTimeInterval = CACurrentMediaTime()) {
+        picking = nil
         finishFold()
         if needsLayout { relayout() }
         guard let k = index(of: i) else { return }
@@ -426,6 +437,14 @@ final class ThreadScreen: CanvasPage {
             pen.alpha = 1
             pen.clip = nil
         }
+        if fold == nil, let id = picking, let i = rows.firstIndex(where: { $0.id == id }), !collapsed[i], let k = index(of: i) {
+            let row = rows[i], y = tops[k] + top + gap(i) + row.headingHeight + CommentLayout.gap + row.bodyHeight
+            pen.reactionPicker(row, reactionsTop: y, ceiling: safeArea.top + 8, id: String(i), choosing: choosing)
+        }
+        if fold == nil, let tip, let i = rows.firstIndex(where: { $0.id == tip.id }), !collapsed[i], let k = index(of: i) {
+            let row = rows[i]
+            pen.reactionTip(row, tip.n, reactionsTop: tops[k] + top + gap(i) + row.headingHeight + CommentLayout.gap + row.bodyHeight)
+        }
         if let message {
             let lines = messageLines(message), y = messageTop + top, height = messageHeight(lines.count)
             for (n, line) in lines.enumerated() {
@@ -452,7 +471,7 @@ final class ThreadScreen: CanvasPage {
         guard commentsTop + top > -pen.margin else { return }
         let theme = pen.theme, y = top, row = lead
         let zoom = row.zoom, left = row.left
-        pen.votes(row.score, zoom, x: zoom.icon(21), top: y + zoom.icon(32), step: 24)
+        pen.votes(row.score, row.story.ballot, zoom, x: zoom.icon(21), top: y + zoom.icon(32), step: 24, id: "lead")
         let actions = y + (row.footer ?? 20 + zoom(17) * 1.35 / 2)
         pen.icon(.save, zoom.icon(19), at: CGPoint(x: row.footer == nil ? width - zoom.icon(58) : left + zoom.icon(9), y: actions), theme.muted, opacity: 0.78)
         pen.icon(.share, zoom.icon(19), at: CGPoint(x: row.footer == nil ? width - zoom.icon(24) : left + zoom.icon(43), y: actions), theme.muted, opacity: 0.78)
@@ -538,7 +557,7 @@ final class ThreadScreen: CanvasPage {
                 pen.fill(CGRect(x: row.rowX - 3, y: top - 4, width: 2, height: 13), theme.border)
                 pen.fill(CGRect(x: row.rowX - 3, y: top + 7, width: 8, height: 2), theme.border)
             }
-            pen.commentHead(row, top: top, collapsed: isCollapsed)
+            pen.commentHead(row, top: top, collapsed: isCollapsed, id: String(i))
             let label = collapsed[i] ? "[+ \(end(i) - i)]" : "[−]"
             let w = atlas.measureWidth(text: label, role: .mono, sizePt: zoom.icon(14))
             let edge = row.right - zoom.icon(19) + atlas.measureWidth(text: "[−]", role: .mono, sizePt: zoom.icon(14)) / 2
@@ -564,7 +583,7 @@ final class ThreadScreen: CanvasPage {
         register(row.body, prefix: "c\(i)", dy: bodyTop, pen)
         guard row.live else { return }
         let reactionsTop = bodyTop + row.bodyHeight
-        pen.commentFooter(row, top: reactionsTop, share: true)
+        pen.commentFooter(row, top: reactionsTop, share: true, picking: picking == row.id, id: String(i))
         if !row.reactions.isEmpty {
             pen.hit("reactions.\(i)", CGRect(x: row.contentX, y: reactionsTop, width: row.right - row.contentX, height: row.reactionsHeight),
                     role: .staticText, label: row.reactionsLabel, isInteractive: false)
@@ -607,7 +626,30 @@ final class ThreadScreen: CanvasPage {
 
     func handleTap(id: String, pointPt: CGPoint) {
         let parts = id.split(separator: ".")
+        let shown = tip?.id ?? picking
+        if !["react", "pick", "picker"].contains(parts.first) { picking = nil }
+        tip = nil
+        if let shown, ["fold", "comment", "body", "reactions"].contains(parts.first), let i = parts.last.flatMap({ Int($0) }), i < rows.count, rows[i].id == shown { return }
         switch parts.first {
+        case "badge":
+            guard parts.count == 3, let i = Int(parts[1]), i < rows.count, let n = Int(parts[2]) else { return }
+            tip = (rows[i].id, n)
+        case "up", "down":
+            let up = parts[0] == "up"
+            if parts.last == "lead" { return vote(lead.story.id, .arrow(up: up, lead.story.ballot), {}) }
+            guard let i = parts.last.flatMap({ Int($0) }), i < rows.count else { return }
+            vote(rows[i].id, .arrow(up: up, rows[i].comment.ballot), {})
+        case "react":
+            guard let i = parts.last.flatMap({ Int($0) }), i < rows.count else { return }
+            picking = picking == rows[i].id ? nil : rows[i].id
+            if picking != nil { Haptics.pick(scrollView) }
+        case "pick":
+            guard parts.count == 3, let i = Int(parts[1]), i < rows.count, let kind = ReactionKind(rawValue: String(parts[2])) else { return }
+            guard choosing == nil else { return }
+            choosing = kind
+            let id = rows[i].id
+            vote(id, .react(kind)) { [weak self] in if self?.picking == id { self?.picking = nil } }
+        case "picker": break
         case "retry": reload()
         case "login": logIn()
         case "account": showAccount()
@@ -629,6 +671,27 @@ final class ThreadScreen: CanvasPage {
         guard let k = index(of: i) else { return }
         let heading = tops[k] + gap(i)
         if scrollView.contentOffset.y > heading { scrollView.setContentOffset(CGPoint(x: 0, y: max(0, heading - 12)), animated: true) }
+    }
+
+    // MARK: Votes
+
+    /// The story or comment a vote changed, with what a fresh layout of it needs.
+    func revised(_ id: Int, _ result: VoteResult) -> (story: Story?, comment: Comment?, names: [Int: String]) {
+        if id == lead.story.id {
+            var story = lead.story
+            story.score = result.score
+            story.ballot = result.ballot
+            return (story, nil, [:])
+        }
+        guard var comment = (rows.first { $0.id == id } ?? incoming.first { $0.id == id })?.comment else { return (nil, nil, [:]) }
+        comment.apply(result)
+        let names = Dictionary(rows.compactMap { row in row.live ? row.comment.author.map { (row.id, $0.name) } : nil }, uniquingKeysWith: { $1 })
+        return (nil, comment, names)
+    }
+
+    func replace(lead row: StoryRow) {
+        guard row.id == lead.id, row.zoom == zoom else { return }
+        lead = row
     }
 
     func jump(to id: Int?) {

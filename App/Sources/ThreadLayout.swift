@@ -4,6 +4,7 @@ import UIKit
 import ZeroKitCore
 
 nonisolated enum ThreadBatch: @unchecked Sendable {
+    case lead(StoryRow)
     case body(LeadBody, count: Int)
     case comments([CommentLayout])
     case done
@@ -212,6 +213,7 @@ nonisolated struct CommentLayout {
     struct Badge {
         let icon, count: String
         let x, middle: CGFloat
+        var mine = false
     }
 
     let comment: Comment
@@ -232,8 +234,12 @@ nonisolated struct CommentLayout {
     var bodyHeight: CGFloat = 0
     var reactions: [Badge] = []
     var reactionsHeight: CGFloat = 0
+    /// The React button, when the viewer can react. Relative to the reactions row.
+    var react: CGRect?
 
-    var reactionsLabel: String { "Reactions: " + comment.reactions.map { "\($0.kind.title), \($0.count)" }.joined(separator: ", ") }
+    var reactionsLabel: String {
+        "Reactions: " + comment.reactions.map { "\($0.kind.title), \($0.count)\($0.kind == comment.mine ? ", including yours" : "")" }.joined(separator: ", ")
+    }
 
     var avatarCenter: CGPoint { CGPoint(x: contentX + zoom.icon(15), y: max(zoom.icon(30), zoom(16.2)) / 2) }
 
@@ -294,23 +300,31 @@ nonisolated struct ThreadLayout {
             }
             row.body = flow.ink
             row.bodyHeight = flow.y
-            reactions(c.reactions, into: &row)
+            if live { reactions(c, into: &row) }
             return row
         }
     }
 
-    private func reactions(_ reactions: [Reaction], into row: inout CommentLayout) {
-        guard !reactions.isEmpty else { return }
+    private func reactions(_ c: Comment, into row: inout CommentLayout) {
+        guard !c.reactions.isEmpty || c.canReact else { return }
         let line = zoom.icon(26)
         var x = row.contentX, top: CGFloat = 4
-        for reaction in reactions {
-            let count = String(reaction.count), width = zoom.icon(19) + Fonts.width(count, .monoMedium, zoom.icon(12))
+        func place(_ width: CGFloat) {
             if x > row.contentX, x + width > row.right {
                 x = row.contentX
                 top += line
             }
-            row.reactions.append(.init(icon: reaction.kind.rawValue, count: count, x: x, middle: top + line / 2))
+        }
+        for reaction in c.reactions {
+            let count = String(reaction.count), width = zoom.icon(19) + Fonts.width(count, .monoMedium, zoom.icon(12))
+            place(width)
+            row.reactions.append(.init(icon: reaction.kind.rawValue, count: count, x: x, middle: top + line / 2, mine: reaction.kind == c.mine))
             x += width + 10
+        }
+        if c.canReact {
+            let width = c.reactions.isEmpty ? zoom.icon(21) + Fonts.width("React", .regular, zoom.icon(13)) : zoom.icon(28)
+            place(width)
+            row.react = CGRect(x: x, y: top, width: width, height: line)
         }
         row.reactionsHeight = top + line
     }

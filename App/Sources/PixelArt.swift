@@ -13,6 +13,8 @@ nonisolated enum Icon: String {
     case plus = "M7 2h2v5h5v2H9v5H7V9H2V7h5z"
     case share = "M8 1h1v1h1v1h1v1h1v1h1v1h1v1h1v2h-1v1h-1v1h-1v1h-1v1h-1v1H9v1H8v-5H5v1H4v1H3v1H2v2H1v-5h1V8h1V7h1V6h2V5h2z"
     case back = "M2 7V9H4V11H6V13H8V15H10V1H8V3H6V5H4V7zM10 5H14V11H10z"
+    case react = "M5 1h6v1h2v1h1v2h1v6h-1v2h-1v1h-2v1H5v-1H3v-1H2v-2H1V5h1V3h1V2h2zM5 2v1H3v2H2v6h1v2h2v1h6v-1h2v-2h1V5h-1V3h-2V2zM5 5h2v2H5zM9 5h2v2H9zM4 9h2v1h4V9h2v1h-1v1h-1v1H6v-1H5v-1H4z"
+    case reactMore = "M5 1h5v1H5v1H3v2H2v6h1v2h2v1h6v-1h2v-2h1V6h1v5h-1v2h-1v1h-2v1H5v-1H3v-1H2v-2H1V5h1V3h1V2h2zM13 0h1v2h2v1h-2v2h-1V3h-2V2h2zM5 5h2v2H5zM9 5h2v2H9zM4 9h2v1h4V9h2v1h-1v1h-1v1H6v-1H5v-1H4z"
     case external = "M1 3h6v2H3v8h8V9h2v6H1zM9 1h6v6h-2V5h-1v1h-1v1h-1v1H9v1H8v1H6V8h1V7h1V6h1V5h1V4h1V3H9z"
 }
 

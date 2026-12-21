@@ -30,6 +30,13 @@ final class HomeScreen: CanvasPage {
     var tab: (String) -> Void = { _ in }
     var logIn: () -> Void = {}
     var showAccount: () -> Void = {}
+    var vote: (Int, Votes.Request, @escaping () -> Void) -> Void = { _, _, _ in }
+    /// The row key whose reaction panel is open.
+    private var picking: Int? { didSet { if picking != oldValue { choosing = nil } } }
+    /// The reaction sent from the open panel, lit until the site answers.
+    private var choosing: ReactionKind?
+    /// The row key and reaction whose label shows, like the site's hover tip.
+    private var tip: (key: Int, n: Int)?
     private(set) var path: String
     private let community: (name: String, mark: (rects: [CGRect], width: Int))?
     private let tabs: [String]
@@ -161,6 +168,8 @@ final class HomeScreen: CanvasPage {
     /// A refreshed first page. The old rows stay on screen until the new ones are ready, then swap in one frame.
     func reload(_ page: [FeedRow], profile header: ProfileHeader?, next: String?) {
         generation += 1
+        picking = nil
+        tip = nil
         known = []
         incoming = page.filter { known.insert($0.key).inserted }[...]
         staging = []
@@ -313,6 +322,39 @@ final class HomeScreen: CanvasPage {
     }
 
     func handleTap(id: String, pointPt: CGPoint) {
+        let parts = id.split(separator: ".")
+        let shown = tip?.key ?? picking
+        if !["react", "pick", "picker"].contains(parts.first) { picking = nil }
+        tip = nil
+        if let shown, parts.first == "row", let i = parts.last.flatMap({ Int($0) }), i < rows.count, rows[i].row.key == shown { return }
+        switch parts.first {
+        case "badge":
+            guard parts.count == 3, let i = Int(parts[1]), i < rows.count, let n = Int(parts[2]) else { return }
+            tip = (rows[i].row.key, n)
+            return
+        case "up", "down":
+            guard let i = parts.last.flatMap({ Int($0) }), i < rows.count else { return }
+            let up = parts[0] == "up"
+            switch rows[i].row.item {
+            case .story(let story): vote(story.id, .arrow(up: up, story.ballot), {})
+            case .comment(let comment): vote(comment.id, .arrow(up: up, comment.ballot), {})
+            }
+            return
+        case "react":
+            guard let i = parts.last.flatMap({ Int($0) }), i < rows.count else { return }
+            picking = picking == rows[i].row.key ? nil : rows[i].row.key
+            if picking != nil { Haptics.pick(scrollView) }
+            return
+        case "pick":
+            guard parts.count == 3, let i = Int(parts[1]), i < rows.count, case .comment(let c) = rows[i].row.item,
+                  let kind = ReactionKind(rawValue: String(parts[2])) else { return }
+            guard choosing == nil else { return }
+            choosing = kind
+            let key = rows[i].row.key
+            return vote(c.id, .react(kind)) { [weak self] in if self?.picking == key { self?.picking = nil } }
+        case "picker": return
+        default: break
+        }
         switch id {
         case "login": return logIn()
         case "account": return showAccount()
@@ -335,6 +377,22 @@ final class HomeScreen: CanvasPage {
             guard row.comment.source?.storyID != nil else { return }
         }
         open(rows[i].row.item)
+    }
+
+    /// The items a vote changed, ready for a fresh layout.
+    func revised(_ id: Int, _ result: VoteResult) -> [FeedItem] {
+        (rows.map(\.row) + incoming).compactMap { row in
+            switch row.item {
+            case .story(var story) where story.id == id:
+                story.score = result.score
+                story.ballot = result.ballot
+                return .story(story)
+            case .comment(var comment) where comment.id == id:
+                comment.apply(result)
+                return .comment(comment)
+            default: return nil
+            }
+        }
     }
 
     func menu(for id: String) -> Menu? {
@@ -375,7 +433,7 @@ final class HomeScreen: CanvasPage {
             switch row.body {
             case .story(let story):
                 let isVisited = Visited.contains(story.id), author = story.story.author
-                draw(story, pen, width, y + top, isVisited: isVisited)
+                draw(story, pen, width, y + top, isVisited: isVisited, id: String(i))
                 pen.hit(id, rect, label: row.label, value: isVisited ? "visited" : nil, radius: 0)
                 if let rect = story.author { link("author.\(i)", Site.profile(author.name), rect.offsetBy(dx: 0, dy: y + top), label: author.name, pen) }
                 if let rect = story.tag, let name = story.story.community { link("tag.\(i)", Site.community(name), rect.offsetBy(dx: 0, dy: y + top), label: "/" + name, pen) }
@@ -385,6 +443,13 @@ final class HomeScreen: CanvasPage {
                 pen.hit(id, rect, role: opens ? .button : .staticText, label: row.label, isInteractive: opens, radius: 0)
             }
             if row.key == selected, pressedID != id { pen.highlight(rect, strength: Float(strength)) }
+        }
+        if let key = picking, let i = rows.firstIndex(where: { $0.row.key == key }), case .comment(let c) = rows[i].row.body {
+            let y = rows[i].y + top + rows[i].row.commentTop + c.headingHeight + CommentLayout.gap + c.bodyHeight
+            pen.reactionPicker(c, reactionsTop: y, ceiling: inset + 8, id: String(i), choosing: choosing)
+        }
+        if let tip, let i = rows.firstIndex(where: { $0.row.key == tip.key }), case .comment(let c) = rows[i].row.body {
+            pen.reactionTip(c, tip.n, reactionsTop: rows[i].y + top + rows[i].row.commentTop + c.headingHeight + CommentLayout.gap + c.bodyHeight)
         }
         if next != nil, !rows.isEmpty {
             let label = pagingFailed ? "Tap to retry" : "More →"
@@ -450,15 +515,15 @@ final class HomeScreen: CanvasPage {
         pen.ink(row.source, dy: y)
         for source in row.source.links { link("source.\(i)", source.url, source.rect.offsetBy(dx: 0, dy: y), label: source.label, pen) }
         let top = y + row.commentTop
-        pen.commentHead(c, top: top)
+        pen.commentHead(c, top: top, id: String(i))
         if let rect = c.author, let name = c.comment.author?.name { link("author.\(i)", Site.profile(name), rect.offsetBy(dx: 0, dy: top), label: name, pen) }
         let bodyTop = top + c.headingHeight + CommentLayout.gap
         pen.ink(c.body, dy: bodyTop, shifts: shifts("row.\(i)", c.body))
         for body in c.body.links { link("link.\(i).\(body.id)", body.url, body.rect.offsetBy(dx: 0, dy: bodyTop), label: body.label, pen, z: 2) }
-        if c.live { pen.commentFooter(c, top: bodyTop + c.bodyHeight, share: false) }
+        if c.live { pen.commentFooter(c, top: bodyTop + c.bodyHeight, share: false, picking: picking == row.key, id: String(i)) }
     }
 
-    private func draw(_ row: StoryRow, _ pen: Pen, _ width: CGFloat, _ y: CGFloat, isVisited: Bool) {
+    private func draw(_ row: StoryRow, _ pen: Pen, _ width: CGFloat, _ y: CGFloat, isVisited: Bool, id: String) {
         let theme = pen.theme, zoom = row.zoom, left = row.left
         if row.isPinned {
             let badge = CGRect(origin: CGPoint(x: left, y: y + 12.1), size: row.badgeSize)
@@ -470,7 +535,7 @@ final class HomeScreen: CanvasPage {
         }
         pen.fill(CGRect(x: 0, y: y + row.height - 1, width: width, height: 1), theme.line)
 
-        pen.votes(row.score, zoom, x: zoom.icon(21), top: y + zoom.icon(22), step: 24)
+        pen.votes(row.score, row.story.ballot, zoom, x: zoom.icon(21), top: y + zoom.icon(22), step: 24, id: id)
 
         if let badge = row.moderator { pen.fill(badge.offsetBy(dx: 0, dy: y), theme.active) }
         for text in row.texts {
@@ -543,10 +608,31 @@ struct Pen {
         text(string, x: x - width / 2, middle: middle, .monoMedium, size, color)
     }
 
-    func votes(_ score: String, _ zoom: Zoom, x: CGFloat, top: CGFloat, step: CGFloat) {
-        icon(.up, zoom.icon(18), at: CGPoint(x: x, y: top), theme.muted)
-        centered(score, x: x, middle: top + zoom.icon(step), zoom.icon(12), theme.muted)
-        icon(.down, zoom.icon(18), at: CGPoint(x: x, y: top + zoom.icon(step * 2)), theme.muted)
+    /// The site's arrows: the voted one lit, the other dimmed, both dimmed on the viewer's own post, only the up arrow once voting closes.
+    func votes(_ score: String, _ ballot: Ballot, _ zoom: Zoom, x: CGFloat, top: CGFloat, step: CGFloat, id: String? = nil) {
+        let lit = ballot.mark == .up ? theme.voted : ballot.mark == .down ? theme.active : theme.muted
+        let up = CGPoint(x: x, y: top), down = CGPoint(x: x, y: top + zoom.icon(step * 2))
+        let dim: (up: Bool, down: Bool) = ballot.state == .disabled ? (true, true) : (ballot.mark == .down, ballot.mark == .up)
+        icon(.up, zoom.icon(18), at: up, ballot.mark == .up ? lit : theme.muted, opacity: dim.up ? 0.5 : 1)
+        centered(score, x: x, middle: top + zoom.icon(step), zoom.icon(12), lit)
+        if ballot.state != .locked || ballot.mark != nil {
+            icon(.down, zoom.icon(18), at: down, ballot.mark == .down ? lit : theme.muted, opacity: dim.down ? 0.5 : 1)
+        }
+        guard let id else { return }
+        let size = CGSize(width: zoom.icon(36), height: zoom.icon(step))
+        func rect(_ p: CGPoint) -> CGRect { CGRect(x: p.x - size.width / 2, y: p.y - size.height / 2, width: size.width, height: size.height) }
+        switch ballot.state {
+        case .guest:
+            hit("up.\(id)", rect(up), label: "Log in to upvote", z: 3, radius: 4)
+            hit("down.\(id)", rect(down), label: "Log in to downvote", z: 3, radius: 4)
+        case .open:
+            hit("up.\(id)", rect(up), label: "Upvote for 2 streetcred", z: 3, radius: 4)
+            hit("down.\(id)", rect(down), label: "Downvote for \(ballot.cost) streetcred", z: 3, radius: 4)
+        case .undo:
+            let undo = ballot.mark == .down ? "down" : "up"
+            hit("\(undo).\(id)", rect(ballot.mark == .down ? down : up), label: "Undo vote for a refund of \(ballot.cost) streetcred", z: 3, radius: 4)
+        case .locked, .disabled: break
+        }
     }
 
     func icon(_ icon: Icon, _ size: CGFloat, at center: CGPoint, _ color: Color, opacity: Float = 1) {

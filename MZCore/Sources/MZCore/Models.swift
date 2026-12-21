@@ -24,6 +24,52 @@ public struct Story: Sendable, Hashable, Identifiable {
     public var community: String?
     public var isPinned: Bool
     public var isEdited: Bool
+    public var ballot = Ballot()
+}
+
+/// The viewer's side of a score, as the site's arrows show it.
+public struct Ballot: Sendable, Hashable {
+    public enum Mark: String, Sendable, Hashable { case up, down }
+    /// `locked` is a vote past its undo window, or voting closed. `disabled` is the viewer's own post.
+    public enum State: Sendable, Hashable { case guest, open, undo, locked, disabled }
+
+    public var mark: Mark?
+    public var state: State = .locked
+    /// The downvote price while open, the refund while undoable.
+    public var cost = 0
+
+    public init(mark: Mark? = nil, state: State = .locked, cost: Int = 0) {
+        self.mark = mark
+        self.state = state
+        self.cost = cost
+    }
+}
+
+public enum VoteAction: Sendable, Hashable {
+    case up, down(cost: Int), undo
+    case react(ReactionKind)
+}
+
+public struct VoteResult: Sendable, Hashable {
+    public var result: String
+    public var balance: Int
+    public var paid: Int
+    public var score: Int
+    public var ballot: Ballot
+    public var reactions: [Reaction]?
+    public var mine: ReactionKind?
+    public var canReact = false
+
+    public init(result: String, balance: Int, paid: Int, score: Int, ballot: Ballot, reactions: [Reaction]? = nil, mine: ReactionKind? = nil, canReact: Bool = false) {
+        self.result = result
+        self.balance = balance
+        self.paid = paid
+        self.score = score
+        self.ballot = ballot
+        self.reactions = reactions
+        self.mine = mine
+        self.canReact = canReact
+    }
 }
 
 public enum ReactionKind: String, Sendable, Hashable, CaseIterable {
@@ -55,6 +101,9 @@ public struct Comment: Sendable, Hashable, Identifiable {
     public var markdown: String
     public var reactions: [Reaction]
     public var source: Source?
+    public var ballot = Ballot()
+    public var mine: ReactionKind?
+    public var canReact = false
 }
 
 public enum FeedItem: Sendable, Hashable {

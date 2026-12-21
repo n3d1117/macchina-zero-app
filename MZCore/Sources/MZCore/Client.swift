@@ -3,6 +3,8 @@ import Foundation
 public enum ClientError: Error, Hashable, Sendable {
     case status(Int)
     case badPath(String)
+    /// The site turned the request down with this notice.
+    case refused(String)
 }
 
 public struct MZClient: Sendable {
@@ -65,18 +67,42 @@ public struct MZClient: Sendable {
     }
 
     private func post(_ path: String, _ form: KeyValuePairs<String, String>, session token: String? = nil) async throws -> (Data, HTTPURLResponse) {
+        let (data, response) = try await send(path, form.map { ($0.key, $0.value) }, session: token)
+        guard 200..<300 ~= response.statusCode else { throw ClientError.status(response.statusCode) }
+        return (data, response)
+    }
+
+    private func send(_ path: String, _ form: [(String, String)], headers: [String: String] = [:], session token: String? = nil) async throws -> (Data, HTTPURLResponse) {
         var request = try request(path), body = URLComponents()
-        body.queryItems = form.map { URLQueryItem(name: $0.key, value: $0.value) }
+        body.queryItems = form.map { URLQueryItem(name: $0.0, value: $0.1) }
+        for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         request.httpMethod = "POST"
         request.httpBody = Data((body.percentEncodedQuery ?? "").replacing("+", with: "%2B").utf8)
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.setValue(base.absoluteString, forHTTPHeaderField: "Origin")
         if let token { request.setValue("\(Self.sessionCookie)=\(token)", forHTTPHeaderField: "Cookie") }
         let (data, response) = try await session.data(for: request)
-        guard let response = response as? HTTPURLResponse, 200..<300 ~= response.statusCode else {
-            throw ClientError.status((response as? HTTPURLResponse)?.statusCode ?? 0)
-        }
+        guard let response = response as? HTTPURLResponse else { throw ClientError.status(0) }
         return (data, response)
+    }
+
+    /// Votes, undoes or toggles a reaction like the site's inline forms. Nil when there was no vote to undo.
+    public func vote(_ id: Int, _ action: VoteAction, csrf: String) async throws -> VoteResult? {
+        var form = [("csrf", csrf), ("id", String(id)), ("next", "/item/\(id)")]
+        switch action {
+        case .up: form.append(("action", "up"))
+        case .down(let cost): form += [("action", "down"), ("cost", String(cost))]
+        case .undo: form.append(("action", "undo"))
+        case .react(let kind): form.append(("action", kind.rawValue))
+        }
+        let (data, response) = try await send("/vote", form, headers: ["X-Fragment": "vote"])
+        switch response.statusCode {
+        case 204: return nil
+        case 200: return try MZParser.vote(data)
+        default:
+            if let notice = MZParser.notice(data) { throw ClientError.refused(notice) }
+            throw ClientError.status(response.statusCode)
+        }
     }
 
     /// Takes the cookie itself, so the app can forget it before the server answers.

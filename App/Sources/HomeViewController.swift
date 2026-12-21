@@ -44,6 +44,12 @@ final class HomeViewController: CanvasViewController {
             }
         }
         screen.go = { [weak self] url in self?.open(url) }
+        screen.vote = { [weak self] id, request, done in
+            self?.vote(id, request) {
+                done()
+                self?.canvas.requestRender()
+            }
+        }
         screen.tab = { [weak self] path in self?.switchTab(path) }
     }
 
@@ -90,6 +96,23 @@ final class HomeViewController: CanvasViewController {
                 screen.replace(fresh.rows, profile: fresh.profile)
             }
             refitting = nil
+            canvas.requestRender()
+        }
+    }
+
+    override func viewerChanged() {
+        guard hasAppeared else { return }
+        Task { _ = await refresh() }
+    }
+
+    override func apply(_ id: Int, _ result: VoteResult) {
+        let items = screen.revised(id, result)
+        guard !items.isEmpty else { return }
+        let width = view.bounds.width, scale = traitCollection.displayScale, zoom = screen.zoom, path = path, generation = screen.generation
+        Task {
+            let fresh = await HomeScreen.layout(items, profile: nil, path: path, width: width, scale: scale, zoom: zoom)
+            guard generation == screen.generation else { return }
+            screen.replace(fresh.rows, profile: nil)
             canvas.requestRender()
         }
     }

@@ -1,0 +1,134 @@
+import UIKit
+import ZeroKitCore
+import ZeroKitIOS
+
+/// The site's `dialog.panel`: a bordered paper panel with an offset shadow, over a dimmed page.
+final class Dialog: NSObject, ZeroKitIOSPageController {
+    struct Action {
+        let title: String
+        var run: () -> Void = {}
+    }
+
+    private final class Scrim: UIView {
+        var owner: Dialog?
+        override func accessibilityPerformEscape() -> Bool {
+            owner?.close(nil)
+            return true
+        }
+    }
+
+    private static let backdrop = Color(0x17142b)
+    private static let sizes: [UIContentSizeCategory] = [.extraSmall, .small, .medium, .large, .extraLarge, .extraExtraLarge, .extraExtraExtraLarge,
+                                                         .accessibilityMedium, .accessibilityLarge, .accessibilityExtraLarge, .accessibilityExtraExtraLarge,
+                                                         .accessibilityExtraExtraExtraLarge]
+    private let scrim = Scrim()
+    private let canvas = try! ZeroKitIOSCanvasView { name, size, _, scale in
+        MainActor.assumeIsolated { Sprites.rasterize(name, size, scale) }
+    }
+    private let actions: [Action]
+    private let label: String
+    private var ink = Ink()
+    private var buttons: [CGRect] = []
+    private let zoom: Zoom
+
+    /// The first action cancels, like the site's autofocused Cancel.
+    @discardableResult static func show(in view: UIView, title: String, paragraphs: [[Markdown.Span]], actions: [Action]) -> Dialog {
+        let room = view.bounds.inset(by: view.safeAreaInsets).height - 32
+        let smaller = Self.sizes.filter { $0 <= view.traitCollection.preferredContentSizeCategory }.reversed()
+        var dialog = Dialog(title: title, paragraphs: paragraphs, actions: actions, zoom: Zoom(view.traitCollection), width: view.bounds.width)
+        for size in smaller where dialog.canvas.frame.height > room {
+            dialog = Dialog(title: title, paragraphs: paragraphs, actions: actions, zoom: Zoom(UITraitCollection(preferredContentSizeCategory: size)), width: view.bounds.width)
+        }
+        dialog.present(in: view)
+        return dialog
+    }
+
+    private init(title: String, paragraphs: [[Markdown.Span]], actions: [Action], zoom: Zoom, width: CGFloat) {
+        self.actions = actions
+        self.zoom = zoom
+        label = ([title] + paragraphs.map { $0.map(\.text).joined() }).joined(separator: ". ")
+        super.init()
+        let width = min(zoom(410), width - 32), x: CGFloat = 23, room = width - 46
+        var flow = Flow(zoom)
+        flow.y = 23
+        flow.line([Markdown.Span(text: title)], x: x, width: room, role: .bold, size: 19, leading: 19 * 1.35)
+        for spans in paragraphs {
+            flow.y += zoom(15)
+            flow.line(spans, x: x, width: room, size: 15, leading: 15 * 1.5)
+        }
+        flow.y += zoom(15)
+        let size = zoom(14), height = size * 1.35 + 20, widths = actions.map { min(room, Fonts.width($0.title, .monoMedium, size) + 30) }
+        var lines: [[Int]] = [[]], used: CGFloat = 0
+        for (n, w) in widths.enumerated() {
+            if !lines[lines.count - 1].isEmpty, used + 16 + w > room {
+                lines.append([])
+                used = 0
+            }
+            used += (lines[lines.count - 1].isEmpty ? 0 : 16) + w
+            lines[lines.count - 1].append(n)
+        }
+        var y = flow.y
+        for line in lines {
+            var x = width - 23 - line.map { widths[$0] }.reduce(0, +) - 16 * CGFloat(line.count - 1)
+            for n in line {
+                buttons.append(CGRect(x: x, y: y, width: widths[n], height: height))
+                x += widths[n] + 16
+            }
+            y += height + 16
+        }
+        ink = flow.ink
+        canvas.frame.size = CGSize(width: width + 4, height: y - 16 + 23 + 4)
+        canvas.controller = self
+        canvas.rendersOnChangeOnly = true
+    }
+
+    private func present(in view: UIView) {
+        scrim.owner = self
+        scrim.frame = view.bounds
+        scrim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        scrim.backgroundColor = UIColor(red: CGFloat(Self.backdrop.x), green: CGFloat(Self.backdrop.y), blue: CGFloat(Self.backdrop.z), alpha: 0.5)
+        scrim.accessibilityViewIsModal = true
+        canvas.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
+        canvas.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin, .flexibleTopMargin, .flexibleBottomMargin]
+        scrim.addSubview(canvas)
+        scrim.alpha = 0
+        view.addSubview(scrim)
+        UIView.animate(withDuration: 0.15) { self.scrim.alpha = 1 }
+        Haptics.pick(view)
+        UIAccessibility.post(notification: .screenChanged, argument: canvas)
+    }
+
+    private func close(_ action: Action?) {
+        guard scrim.owner != nil else { return }
+        scrim.owner = nil
+        UIView.animate(withDuration: 0.15, animations: { self.scrim.alpha = 0 }, completion: { _ in self.scrim.removeFromSuperview() })
+        UIAccessibility.post(notification: .screenChanged, argument: nil)
+        (action ?? actions.first)?.run()
+    }
+
+    func step(dt: Float, viewportPt: CGSize, safeArea: UIEdgeInsets, now: CFTimeInterval) -> Bool { false }
+
+    func buildScene(ctx: RenderContext, viewportPt: CGSize, safeArea: UIEdgeInsets, scale: Float, isLightMode: Bool, activeTouchPt: CGPoint?, pressedID: String?) {
+        let theme: Theme = isLightMode ? .light : .dark, pen = Pen(ctx: ctx, theme: theme, pressed: pressedID)
+        ctx.clearColor = theme.paper + (Self.backdrop - theme.paper) * 0.5
+        let panel = CGRect(x: 0, y: 0, width: viewportPt.width - 4, height: viewportPt.height - 4)
+        pen.fill(panel.offsetBy(dx: 4, dy: 4), theme.active)
+        pen.fill(panel, theme.border)
+        pen.fill(panel.insetBy(dx: 1, dy: 1), theme.paper)
+        pen.ink(ink, dy: 0)
+        pen.hit("dialog", panel, role: .staticText, label: label, isInteractive: false)
+        let size = zoom(14)
+        for (n, rect) in buttons.enumerated() {
+            pen.fill(rect.offsetBy(dx: 2, dy: 2), theme.ink)
+            pen.fill(rect, theme.active)
+            let title = actions[n].title, w = ctx.atlas.measureWidth(text: title, role: .monoMedium, sizePt: size)
+            pen.text(title, x: rect.midX - w / 2, middle: rect.midY, .monoMedium, size, theme.paper)
+            pen.hit("action.\(n)", rect, label: title, z: 1, radius: 0, tint: theme.paper)
+        }
+    }
+
+    func handleTap(id: String, pointPt: CGPoint) {
+        guard id.hasPrefix("action."), let n = Int(id.dropFirst(7)), n < actions.count else { return }
+        close(actions[n])
+    }
+}

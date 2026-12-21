@@ -12,7 +12,23 @@ final class Session {
     static let shared = Session()
     private static let limit = 100
 
-    private(set) var state = State.guest { didSet { changed() } }
+    private(set) var state = State.guest {
+        didSet {
+            changed()
+            let name: String? = switch state {
+            case .guest: ""
+            case .pending: nil
+            case .member(let account): account.name
+            }
+            guard let name, name != viewer else { return }
+            if viewer != nil { NotificationCenter.default.post(name: Self.viewerChanged, object: nil) }
+            viewer = name
+        }
+    }
+    /// Posted when someone else is reading, so pages reload the votes and reactions that belong to the viewer.
+    static let viewerChanged = Notification.Name("MZViewerChanged")
+    /// The member's name, empty for a guest, once known.
+    private var viewer: String?
     private(set) var mining: Mining? { didSet { changed() } }
     private let client = MZClient()
     private var changed: () -> Void = {}
@@ -91,6 +107,12 @@ final class Session {
             state = .member(account)
             if isNew { Task { await pulse() } }
         }
+    }
+
+    func update(balance: Int) {
+        guard case .member(var account) = state else { return }
+        account.balance = balance
+        state = .member(account)
     }
 
     private func refresh() async {

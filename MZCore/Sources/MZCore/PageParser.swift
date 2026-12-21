@@ -196,7 +196,7 @@ struct PageParser {
         var a = s.slice(start, end)
         try a.require("id=\"i")
         let id = try a.integer()
-        try a.require("<b>")
+        let ballot = try self.ballot(&a)
         let score = try a.integer()
         guard let headline = a.find("<a class=\"headline\"", from: a.pos) else { throw .missing("headline", offset: a.pos) }
         let pinned = a.find("class=\"pin-badge\"", from: a.pos, to: headline) != nil
@@ -221,7 +221,7 @@ struct PageParser {
         guard let by = try author(&a) else { throw .missing("author", offset: a.pos) }
         try a.require("title=\"")
         guard let time = s.date(try a.take(until: "\"")) else { throw .missing("date", offset: a.pos) }
-        var story = Story(id: id, title: title, url: url, domain: domain, score: score, author: by, time: time, commentCount: 0, isPinned: pinned, isEdited: false)
+        var story = Story(id: id, title: title, url: url, domain: domain, score: score, author: by, time: time, commentCount: 0, isPinned: pinned, isEdited: false, ballot: ballot)
         let links = a.find("<div class=\"save-share\">", from: a.pos) ?? a.end
         if let tag = a.find("<a class=\"tag\" href=\"/s/", from: a.pos, to: links), let q = a.index(of: 0x22, from: tag + 24) {
             story.community = s.text(tag + 24..<q)
@@ -251,7 +251,7 @@ struct PageParser {
             source = .init(storyID: story, title: s.text(try a.take(until: "</a>")))
         }
         a.pos = row
-        try a.require("<b>")
+        let ballot = try self.ballot(&a)
         let score = try a.integer()
         try a.require("<div class=\"meta\">")
         let by = try author(&a)
@@ -270,7 +270,7 @@ struct PageParser {
         let parent = ancestors.last ?? replyTo
         ancestors.append(id)
         var comment = Comment(id: id, parentID: parent, depth: depth, status: .live, author: by, isOriginalPoster: original, isEdited: edited,
-                              score: score, time: time, markdown: "", reactions: [], source: source)
+                              score: score, time: time, markdown: "", reactions: [], source: source, ballot: ballot)
         guard by != nil else {
             if s.find("was deleted", from: text.lowerBound, to: text.upperBound) != nil { comment.status = .deleted }
             else if s.find("by a moderator", from: text.lowerBound, to: text.upperBound) != nil { comment.status = .moderated }
@@ -278,18 +278,74 @@ struct PageParser {
             return comment
         }
         comment.markdown = writer.convert(text)
-        if a.skip("<div class=\"reactions\">"), s.has("<span class=\"reaction-counts\"", at: a.pos),
-           let stop = a.find("<div class=\"actions\">", from: a.pos) {
+        (comment.reactions, comment.mine, comment.canReact) = try reactions(&a)
+        return comment
+    }
+
+    /// Reads a `.score` up to its `<b>`, leaving the scanner on the number.
+    func ballot(_ a: inout Scanner) throws(ParseError) -> Ballot {
+        guard let b = a.find("<b>", from: a.pos) else { throw .missing("<b>", offset: a.pos) }
+        guard let start = a.find("<div class=\"score", from: a.pos, to: b) else {
+            a.pos = b + 3
+            return Ballot()
+        }
+        a.pos = start + 18
+        let mark = a.has("up\"", at: a.pos) ? Ballot.Mark.up : a.has("down\"", at: a.pos) ? .down : nil
+        try a.require("<b>")
+        let range = start..<a.pos
+        func has(_ needle: StaticString) -> Int? { s.find(needle, from: range.lowerBound, to: range.upperBound) }
+        func number(after needle: StaticString) -> Int {
+            guard let i = has(needle) else { return 0 }
+            var n = s.slice(i + needle.utf8CodeUnitCount, range.upperBound)
+            return (try? n.integer()) ?? 0
+        }
+        if has("value=\"undo\"") != nil { return Ballot(mark: mark, state: .undo, cost: number(after: "refund of ")) }
+        if has("value=\"up\"") != nil { return Ballot(mark: mark, state: .open, cost: number(after: "data-cost=\"")) }
+        if has("href=\"/login") != nil { return Ballot(mark: mark, state: .guest) }
+        if has("<span") == nil, has("disabled") != nil { return Ballot(mark: mark, state: .disabled) }
+        return Ballot(mark: mark, state: .locked)
+    }
+
+    /// Reads a `.reactions` block, if the scanner is on one.
+    func reactions(_ a: inout Scanner) throws(ParseError) -> ([Reaction], ReactionKind?, Bool) {
+        guard a.skip("<div class=\"reactions\">"), let stop = a.find("<div class=\"actions\">", from: a.pos) else { return ([], nil, false) }
+        var list: [Reaction] = [], mine: ReactionKind?
+        let picker = a.find("<details class=\"reaction-picker\"", from: a.pos, to: stop)
+        if s.has("<span class=\"reaction-counts\"", at: a.pos) {
             var r = s.slice(a.pos, a.find("<form", from: a.pos, to: stop) ?? stop)
-            while r.skip("reactions.svg") {
+            while let i = r.find("reactions.svg", from: r.pos) {
+                let isMine = s.find("class=\"mine\"", from: r.pos, to: i) != nil
+                r.pos = i + 13
                 try r.require("#")
                 let name = s.text(try r.take(until: "\""))
                 try r.require("</svg>")
                 let count = try r.integer()
-                if let kind = ReactionKind(rawValue: name) { comment.reactions.append(Reaction(kind: kind, count: count)) }
+                guard let kind = ReactionKind(rawValue: name) else { continue }
+                list.append(Reaction(kind: kind, count: count))
+                if isMine { mine = kind }
             }
         }
-        return comment
+        a.pos = stop
+        return (list, mine, picker != nil)
+    }
+
+    mutating func vote() throws(ParseError) -> VoteResult {
+        try s.require("data-result=\"")
+        let result = s.text(try s.take(until: "\""))
+        try s.require("data-balance=\"")
+        let balance = try s.integer()
+        try s.require("data-paid=\"")
+        let paid = try s.integer()
+        let ballot = try self.ballot(&s)
+        var vote = VoteResult(result: result, balance: balance, paid: paid, score: try s.integer(), ballot: ballot)
+        if let block = s.find("<div class=\"reactions\">", from: s.pos) {
+            s.pos = block
+            let (list, mine, canReact) = try reactions(&s)
+            vote.reactions = list
+            vote.mine = mine
+            vote.canReact = canReact
+        }
+        return vote
     }
 
     private mutating func author(_ a: inout Scanner) throws(ParseError) -> Author? {
