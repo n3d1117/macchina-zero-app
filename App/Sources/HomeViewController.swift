@@ -71,14 +71,8 @@ final class HomeViewController: CanvasViewController {
     override func begin(from page: CanvasViewController) {
         guard !hasAppeared else { return }
         hasAppeared = true
-        guard let profile = (page as? HomeViewController)?.screen.profileModel else { return load(path) }
-        let width = view.bounds.width, scale = traitCollection.displayScale, zoom = screen.zoom, path = path
-        loading = Task {
-            let header = await HomeScreen.layout([], profile: profile, path: path, width: width, scale: scale, zoom: zoom).profile
-            if let header { screen.show(path, profile: header) }
-            loading = nil
-            load(path)
-        }
+        if let header = (page as? HomeViewController)?.screen.profileHeader, header.zoom == screen.zoom { screen.show(path, profile: header) }
+        load(path)
     }
 
     private func refit() {

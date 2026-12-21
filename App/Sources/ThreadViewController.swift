@@ -43,8 +43,19 @@ final class ThreadViewController: CanvasViewController {
 
     override func viewIsAppearing(_ animated: Bool) {
         super.viewIsAppearing(animated)
+        start()
+    }
+
+    override func siblings() -> Tabs? {
+        let story = story
+        return Tabs(["Thread", "Newest"], self, at: newest ? 1 : 0) { ThreadViewController(story: story, newest: $0 == 1) }
+    }
+
+    override func begin(from page: CanvasViewController) { start(like: (page as? ThreadViewController)?.screen) }
+
+    private func start(like other: ThreadScreen? = nil) {
         guard screen == nil else { return }
-        let screen = ThreadScreen(story: story, newest: newest, atlas: canvas.renderContext.atlas, scale: traitCollection.displayScale, zoom: Zoom(traitCollection), width: view.bounds.width, scrollView: scrollView)
+        let screen = ThreadScreen(story: story, newest: newest, like: other, atlas: canvas.renderContext.atlas, scale: traitCollection.displayScale, zoom: Zoom(traitCollection), width: view.bounds.width, scrollView: scrollView)
         screen.perform = { [weak self] action in
             switch action {
             case .open(let url): self?.open(url)
@@ -54,6 +65,7 @@ final class ThreadViewController: CanvasViewController {
         screen.logIn = { [weak self] in self?.logIn() }
         screen.showAccount = { [weak self] in self?.showAccount() }
         screen.layoutChanged = { [weak self] in self?.layoutChanged() }
+        screen.sort = { [weak self] in self?.sort($0, jump: $1) }
         if let comment { screen.jump(to: comment) }
         self.screen = screen
         page = screen
@@ -61,10 +73,22 @@ final class ThreadViewController: CanvasViewController {
     }
 
     override func showInPlace(_ id: Int, comment: Int?, newest: Bool) -> Bool {
-        guard id == story.id, let screen else { return false }
-        screen.sort(newest, jump: comment)
-        canvas.requestRender()
+        guard id == story.id, screen != nil else { return false }
+        sort(newest, jump: comment)
         return true
+    }
+
+    /// Like the site, links from Newest open the comment in the full thread.
+    private func sort(_ newest: Bool, jump id: Int?) {
+        guard newest != self.newest, let other = tabs?.page(newest ? 1 : 0, from: self) as? ThreadViewController else {
+            screen?.jump(to: id)
+            return canvas.requestRender()
+        }
+        if let id, let screen = other.screen {
+            if screen.lacks(id) { screen.reload() }
+            screen.jump(to: id)
+        }
+        slide(to: newest ? 1 : 0)
     }
 
     private func refit() {
@@ -94,7 +118,7 @@ final class ThreadViewController: CanvasViewController {
         refitting?.cancel()
         refitting = nil
         let (stream, continuation) = AsyncStream.makeStream(of: ThreadBatch.self)
-        let id = story.id, newest = screen?.newest ?? false, width = view.bounds.width, scale = traitCollection.displayScale, zoom = Zoom(traitCollection), now = Int(Date().timeIntervalSince1970), epoch = Session.shared.epoch
+        let id = story.id, newest = newest, width = view.bounds.width, scale = traitCollection.displayScale, zoom = Zoom(traitCollection), now = Int(Date().timeIntervalSince1970), epoch = Session.shared.epoch
         producer = Task.detached { await Self.produce(id: id, newest: newest, width: width, scale: scale, zoom: zoom, now: now, epoch: epoch, into: continuation) }
         consumer = Task { [weak self] in
             for await batch in stream {

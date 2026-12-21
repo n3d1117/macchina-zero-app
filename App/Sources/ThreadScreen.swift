@@ -12,7 +12,8 @@ final class ThreadScreen: CanvasPage {
     var logIn: () -> Void = {}
     var showAccount: () -> Void = {}
     var retry: () -> Void = {}
-    private(set) var newest = false
+    var sort: (Bool, Int?) -> Void = { _, _ in }
+    let newest: Bool
     var layoutChanged: () -> Void = {}
     private var safeArea = UIEdgeInsets.zero
     private let scrollView: UIScrollView
@@ -58,15 +59,22 @@ final class ThreadScreen: CanvasPage {
     private var target: Int?
     private static let foldDuration: CFTimeInterval = 0.24
 
-    init(story: Story, newest: Bool, atlas: GlyphAtlas, scale: CGFloat, zoom: Zoom, width: CGFloat, scrollView: UIScrollView) {
+    /// A sibling order takes the other's laid-out lead, so opening it mid-swipe lays out no text and puts its comments at the same height.
+    init(story: Story, newest: Bool, like other: ThreadScreen?, atlas: GlyphAtlas, scale: CGFloat, zoom: Zoom, width: CGFloat, scrollView: UIScrollView) {
         self.newest = newest
         self.width = width
         self.zoom = zoom
         self.scrollView = scrollView
         self.atlas = atlas
         self.scale = Float(scale)
-        lead = StoryRow(story, width: width, scale: scale, zoom: zoom, now: Int(Date().timeIntervalSince1970), lead: true)
-        count = story.commentCount
+        if let other, other.zoom == zoom, other.width == width {
+            lead = other.lead
+            body = other.body ?? other.incomingBody
+            count = other.count
+        } else {
+            lead = StoryRow(story, width: width, scale: scale, zoom: zoom, now: Int(Date().timeIntervalSince1970), lead: true)
+            count = story.commentCount
+        }
         if let name = lead.avatar, let portrait = lead.portrait, Sprites.avatars[name] == nil { Sprites.avatars[name] = portrait.source }
     }
 
@@ -385,8 +393,10 @@ final class ThreadScreen: CanvasPage {
         var pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark, pressed: pressedID)
         let width = viewportPt.width
         ctx.clearColor = pen.theme.paper
-        if top + head > -pen.margin { pen.toolbar(width: width, y: top, selected: nil, zoom: zoom, tabs: false) }
-        drawLead(pen, width, top + head)
+        if ctx.pagePt == nil {
+            if top + head > -pen.margin { pen.toolbar(width: width, y: top, selected: nil, zoom: zoom, tabs: false) }
+            drawLead(pen, width, top + head, tab: newest ? 1 : 0)
+        }
 
         let shift = fold.map { $0.height * $0.openness } ?? 0
         let view = (low: -top - pen.margin, high: viewportPt.height - top + pen.margin)
@@ -423,7 +433,18 @@ final class ThreadScreen: CanvasPage {
         }
     }
 
-    private func drawLead(_ pen: Pen, _ width: CGFloat, _ top: CGFloat) {
+    var chromeHeight: CGFloat { head }
+    var chromeReach: CGFloat { commentsTop }
+
+    func chrome(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?, tab: CGFloat) {
+        let pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark, pressed: pressedID)
+        if top + head > -pen.margin { pen.toolbar(width: viewportPt.width, y: top, selected: nil, zoom: zoom, tabs: false) }
+        drawLead(pen, viewportPt.width, top + head, tab: tab)
+    }
+
+    func lacks(_ id: Int) -> Bool { state == .done && !rows.contains { $0.id == id } && !incoming.contains { $0.id == id } }
+
+    private func drawLead(_ pen: Pen, _ width: CGFloat, _ top: CGFloat, tab: CGFloat) {
         guard commentsTop + top > -pen.margin else { return }
         let theme = pen.theme, y = top, row = lead
         let zoom = row.zoom, left = row.left
@@ -464,15 +485,18 @@ final class ThreadScreen: CanvasPage {
         pen.fill(CGRect(x: 0, y: bar, width: width, height: zoom.bar(87)), theme.tint)
         pen.fill(CGRect(x: 0, y: bar + zoom.bar(87), width: width, height: 1), theme.line)
         pen.text("\(count) \(count == 1 ? "comment" : "comments")", x: 14, middle: bar + zoom.bar(28), .bold, zoom.bar(22), theme.ink)
-        var x: CGFloat = 14
+        var x: CGFloat = 14, labels: [(title: String, x: CGFloat, middle: CGFloat)] = [], lines: [CGRect] = []
+        let size = zoom.bar(13)
         for (n, title) in ["Thread", "Newest"].enumerated() {
-            let current = newest == (n == 1), role: FontRole = current ? .bold : .regular, size = zoom.bar(13)
-            let w = atlas.measureWidth(text: title, role: role, sizePt: size)
-            pen.text(title, x: x, middle: bar + zoom.bar(61), role, size, current ? theme.ink : theme.active)
-            if current { pen.fill(CGRect(x: x, y: bar + zoom.bar(69), width: w, height: 1.5), theme.ink) }
-            pen.hit("sort.\(n)", CGRect(x: x - 6, y: bar + zoom.bar(44), width: w + 12, height: zoom.bar(34)), role: .tab, label: title, z: 1, radius: 4, isSelected: current)
+            let bold = atlas.measureWidth(text: title, role: .bold, sizePt: size), w = max(bold, atlas.measureWidth(text: title, role: .regular, sizePt: size))
+            labels.append((title, x, bar + zoom.bar(61)))
+            lines.append(CGRect(x: x, y: bar + zoom.bar(69), width: bold, height: 1.5))
+            pen.hit("sort.\(n)", CGRect(x: x - 6, y: bar + zoom.bar(44), width: w + 12, height: zoom.bar(34)), role: .tab, label: title, z: 1, radius: 4,
+                    isSelected: newest == (n == 1))
             x += w + 12
         }
+        pen.tabs(labels, .bold, size, current: newest ? 1 : 0, selected: tab)
+        if let line = Pen.slide(lines, to: tab) { pen.fill(line, theme.ink) }
     }
 
     private var links: [String: URL] = [:]
@@ -583,7 +607,7 @@ final class ThreadScreen: CanvasPage {
         case "retry": reload()
         case "login": logIn()
         case "account": showAccount()
-        case "sort": if (parts.last == "1") != newest { sort(!newest, jump: nil) }
+        case "sort": if (parts.last == "1") != newest { sort(!newest, nil) }
         case "fold", "comment", "body", "reactions":
             if let i = parts.last.flatMap({ Int($0) }), i < rows.count {
                 toggle(i)
@@ -591,7 +615,7 @@ final class ThreadScreen: CanvasPage {
             }
         case "parent":
             guard let i = parts.last.flatMap({ Int($0) }), i < rows.count, let id = rows[i].parent?.id else { return }
-            if newest { sort(false, jump: id) } else if let parent = rows.firstIndex(where: { $0.id == id }) { scroll(to: parent) }
+            if newest { sort(false, id) } else if let parent = rows.firstIndex(where: { $0.id == id }) { scroll(to: parent) }
         default:
             if let url = links[id] { perform(.open(url)) }
         }
@@ -621,15 +645,6 @@ final class ThreadScreen: CanvasPage {
         }
         target = nil
         scroll(to: row)
-    }
-
-    /// Like the site, links from Newest open the comment in the full thread.
-    func sort(_ newest: Bool, jump id: Int?) {
-        guard newest != self.newest else { return jump(to: id) }
-        self.newest = newest
-        reload()
-        current = id
-        target = id
     }
 
     private var targetRow: Int? { target.flatMap { id in rows.firstIndex { $0.id == id } } }

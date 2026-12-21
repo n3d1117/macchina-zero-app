@@ -115,11 +115,13 @@ final class HomeScreen: CanvasPage {
         if anchor < rows.count, part >= 0, offset > 0 { scrollView.contentOffset.y = rows[anchor].y + part * rows[anchor].row.height }
     }
 
-    var profileModel: Profile? { (incomingProfile ?? profile)?.profile }
+    var profileHeader: ProfileHeader? { incomingProfile ?? profile }
 
+    /// A sibling tab takes the same header, so it is ready, and sized alike, before the first slide frame.
     func show(_ path: String, profile header: ProfileHeader) {
         self.path = path
-        incomingProfile = header
+        profile = header.showing(path)
+        incomingProfile = profile
         rows = []
         incoming = []
         prepared = 0
@@ -149,9 +151,10 @@ final class HomeScreen: CanvasPage {
     private func prepareRows() {
         let deadline = CACurrentMediaTime() + 0.0015
         if var header = incomingProfile {
-            while prepared < header.ink.texts.count {
+            let glyphs = header.glyphs
+            while prepared < glyphs.count {
                 guard CACurrentMediaTime() < deadline else { return }
-                let text = header.ink.texts[prepared]
+                let text = glyphs[prepared]
                 _ = atlas.shapeLine(text: text.string, role: text.role, sizePt: text.size, scale: scale)
                 prepared += 1
             }
@@ -361,6 +364,7 @@ final class HomeScreen: CanvasPage {
 
     var chromeHeight: CGFloat { toolbarHeight }
     var chromeReach: CGFloat { max(headerHeight, toolbarHeight + 30) }
+    var chromeBottom: CGFloat { headerHeight }
 
     func chrome(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?, tab: CGFloat) {
         let pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark, pressed: pressedID), width = viewportPt.width
@@ -391,8 +395,9 @@ final class HomeScreen: CanvasPage {
         pen.ink(header.ink, dy: y)
         if let coin = header.coin { pen.image("coin", zoom.icon(16), at: CGPoint(x: coin.x, y: y + coin.y)) }
         if let external = header.external { pen.icon(.external, zoom.icon(16), at: CGPoint(x: external.x, y: y + external.y), theme.active) }
-        if let line = Pen.slide(header.tabs.map(\.rect), to: tab ?? header.tabs.firstIndex(where: \.current).map(CGFloat.init)) {
-            pen.fill(CGRect(x: line.minX + 6, y: y + line.midY + zoom.bar(5) + 4, width: line.width - 12, height: 1), theme.ink)
+        if let selected = tab ?? header.tabs.firstIndex(where: \.current).map(CGFloat.init) {
+            pen.tabs(header.tabs.map { ($0.title, $0.line.minX, y + $0.middle) }, .semibold, zoom.bar(14), current: header.tabs.firstIndex(where: \.current), selected: selected)
+            if let line = Pen.slide(header.tabs.map(\.line), to: selected) { pen.fill(line.offsetBy(dx: 0, dy: y), theme.ink) }
         }
         pen.hit("profile", CGRect(x: 0, y: y, width: width, height: header.bar), role: .heading, label: header.label, isInteractive: false)
         if let bio = header.bio, let text = header.profile.bio { pen.hit("bio", bio.offsetBy(dx: 0, dy: y), role: .staticText, label: text, isInteractive: false) }

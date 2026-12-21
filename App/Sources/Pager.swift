@@ -5,7 +5,7 @@ final class Pager: UIScrollView, UIScrollViewDelegate {
     var count = 1 { didSet { isScrollEnabled = count > 1 } }
     var index = 0
     var allows: (UIPanGestureRecognizer) -> Bool = { _ in true }
-    var began: (Int) -> Void = { _ in }
+    var began: () -> Void = {}
     var moved: () -> Void = {}
     var settled: (Int) -> Void = { _ in }
 
@@ -35,12 +35,11 @@ final class Pager: UIScrollView, UIScrollViewDelegate {
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer === panGestureRecognizer else { return super.gestureRecognizerShouldBegin(gestureRecognizer) }
         let velocity = panGestureRecognizer.velocity(in: self)
-        return abs(velocity.x) > abs(velocity.y) && allows(panGestureRecognizer) && super.gestureRecognizerShouldBegin(gestureRecognizer)
+        guard isMoving || abs(velocity.x) > abs(velocity.y), (window as? Window)?.touchedAtEdge != true else { return false }
+        return allows(panGestureRecognizer) && super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
-    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
-        began(panGestureRecognizer.velocity(in: self).x < 0 ? index + 1 : index - 1)
-    }
+    func scrollViewWillBeginDragging(_ scrollView: UIScrollView) { began() }
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) { moved() }
 
@@ -50,18 +49,24 @@ final class Pager: UIScrollView, UIScrollViewDelegate {
 
     func scrollViewDidEndDecelerating(_ scrollView: UIScrollView) { settle() }
 
-    private func settle() { settled(min(max(0, Int(position.rounded())), count - 1)) }
+    private func settle() {
+        guard !isTracking else { return }
+        settled(min(max(0, Int(position.rounded())), count - 1))
+    }
 }
 
 /// Sibling tab pages, kept alive while any of them is on the navigation stack.
 final class Tabs {
     let paths: [String]
+    private let make: (Int) -> CanvasViewController
     private var pages: [CanvasViewController?]
 
-    init(_ paths: [String], _ page: CanvasViewController, at index: Int) {
+    init(_ paths: [String], _ page: CanvasViewController, at index: Int, make: ((Int) -> CanvasViewController)? = nil) {
         self.paths = paths
+        self.make = make ?? { CanvasViewController.page(paths[$0]) }
         pages = paths.map { _ in nil }
         pages[index] = page
+        page.join(self, at: index)
     }
 
     static func paths(for path: String) -> [String] {
@@ -76,7 +81,7 @@ final class Tabs {
     func page(_ i: Int, from current: CanvasViewController) -> CanvasViewController? {
         guard pages.indices.contains(i) else { return nil }
         if let page = pages[i] { return page }
-        let page = CanvasViewController.page(paths[i])
+        let page = make(i)
         page.join(self, at: i)
         pages[i] = page
         page.prefetch(like: current)

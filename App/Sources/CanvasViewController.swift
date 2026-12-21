@@ -13,12 +13,14 @@ protocol CanvasPage: ZeroKitIOSPageController {
     func chrome(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?, tab: CGFloat)
     var chromeHeight: CGFloat { get }
     var chromeReach: CGFloat { get }
+    var chromeBottom: CGFloat { get }
 }
 
 extension CanvasPage {
     func chrome(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?, tab: CGFloat) {}
     var chromeHeight: CGFloat { 0 }
     var chromeReach: CGFloat { chromeHeight }
+    var chromeBottom: CGFloat { chromeReach }
     func browsed(_ id: String) {}
     func selectable(_ id: String) -> Selectable? { nil }
     func scrollCode(_ block: CodeBlock, to offset: CGFloat) {}
@@ -67,8 +69,8 @@ final class CanvasScrollView: UIScrollView {
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === panGestureRecognizer, code.claims(panGestureRecognizer) { return false }
-        if gestureRecognizer === panGestureRecognizer, (superview as? Pager)?.isScrollEnabled == true,
-           case let velocity = panGestureRecognizer.velocity(in: self), abs(velocity.x) > abs(velocity.y) { return false }
+        if gestureRecognizer === panGestureRecognizer, let pager = superview as? Pager, pager.isScrollEnabled,
+           case let velocity = panGestureRecognizer.velocity(in: self), pager.isMoving || abs(velocity.x) > abs(velocity.y) { return false }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
@@ -133,7 +135,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         super.viewDidLoad()
         canvas.controller = self
         canvas.rendersOnChangeOnly = true
-        if tabs == nil, let address, case let paths = Tabs.paths(for: address), let i = paths.firstIndex(of: address) { join(Tabs(paths, self, at: i), at: i) }
+        if tabs == nil { _ = siblings() }
         pager.allows = { [weak self] in self?.pages($0) ?? false }
         pager.began = { [weak self] in
             guard let self else { return }
@@ -142,7 +144,8 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
             canvas.pressedID = nil
             scrollView.setContentOffset(scrollView.contentOffset, animated: false)
             scrollView.showsVerticalScrollIndicator = false
-            if let next = tabs?.page($0, from: self) { align(next) }
+            let position = pager.position
+            for i in Int(position.rounded(.down)) - 1...Int(position.rounded(.up)) + 1 where i != tabIndex { _ = tabs?.page(i, from: self) }
         }
         pager.moved = { [weak self] in self?.canvas.requestRender() }
         pager.settled = { [weak self] in
@@ -201,6 +204,11 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     // MARK: Tabs
 
+    func siblings() -> Tabs? {
+        guard let address, case let paths = Tabs.paths(for: address), let i = paths.firstIndex(of: address) else { return nil }
+        return Tabs(paths, self, at: i)
+    }
+
     func join(_ tabs: Tabs, at index: Int) {
         self.tabs = tabs
         tabIndex = index
@@ -220,17 +228,23 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     func begin(from page: CanvasViewController) {}
 
     private func pages(_ pan: UIPanGestureRecognizer) -> Bool {
-        guard jump == nil, !textHost.hasSelection, !scrollView.code.claims(pan) else { return false }
+        guard jump == nil, !textHost.hasSelection, !scrollView.code.claims(pan), swipesTabs(pan) else { return false }
         return !(tabIndex == 0 && pan.velocity(in: view).x > 0 && (navigationController?.viewControllers.count ?? 0) > 1)
     }
 
     var canPageBack: Bool { pager.isScrollEnabled && pager.position > 0.001 }
 
-    /// Scrolls a sibling so the shared chrome sits exactly where it does here: matched while the chrome shows, else just past it.
+    /// Tabs swipe only where the pages are, not on the chrome above them.
+    func swipesTabs(_ pan: UIPanGestureRecognizer) -> Bool {
+        guard !pager.isMoving, let page else { return true }
+        return pan.location(in: view).y - pan.translation(in: view).y >= view.safeAreaInsets.top + page.chromeBottom - scrollView.contentOffset.y
+    }
+
+    /// Scrolls a sibling so the shared chrome sits exactly where it does here: matched while the chrome shows, else past it and the collapsed masthead.
     func align(_ other: CanvasViewController) {
         guard let page, let theirs = other.page else { return }
         let reach = max(page.chromeReach, theirs.chromeReach), mine = max(0, scrollView.contentOffset.y), current = other.scrollView.contentOffset.y
-        let target = mine < reach ? mine : max(current, reach)
+        let target = mine < reach ? mine : max(current, reach + Masthead.shrink)
         if abs(target - current) > 0.5 { other.scrollView.contentOffset.y = target }
     }
 
@@ -240,7 +254,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     private var wasAnimating = false
 
     /// Slides to a tapped tab. Like a far jump in Rally, only the two pages move, while the underline crosses every tab between.
-    private func slide(to i: Int) {
+    func slide(to i: Int) {
         guard let tabs, jump == nil, !pager.isMoving, let next = tabs.page(i, from: self) else { return }
         cancelOpening()
         guard !UIAccessibility.isReduceMotionEnabled else { return tabs.show(i, from: self) }

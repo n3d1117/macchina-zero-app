@@ -42,6 +42,14 @@ extension Pen {
         }
     }
 
+    /// Tab labels that brighten with a fractional selection, like the toolbar's. Only the settled tab is bold.
+    func tabs(_ tabs: [(title: String, x: CGFloat, middle: CGFloat)], _ role: FontRole, _ size: CGFloat, current: Int?, selected: CGFloat) {
+        for (n, tab) in tabs.enumerated() {
+            let lit = Float(max(0, 1 - abs(selected - CGFloat(n))))
+            text(tab.title, x: tab.x, middle: tab.middle, n == current ? role : .regular, size, theme.active + (theme.ink - theme.active) * lit)
+        }
+    }
+
     func commentHead(_ row: CommentLayout, top: CGFloat, collapsed: Bool = false) {
         let zoom = row.zoom, center = row.rowX + zoom.icon(18)
         if collapsed {

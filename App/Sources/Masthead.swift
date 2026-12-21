@@ -9,7 +9,7 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
     static let height: CGFloat = 74
     private static let compact: CGFloat = 54
     private static let shortFade = 4
-    private static let shrink: CGFloat = 30
+    static let shrink: CGFloat = 30
     private static let recheck: TimeInterval = 6 * 3600
 
     static func collapse(_ offset: CGFloat) -> CGFloat { min(1, max(0, offset / 60)) }

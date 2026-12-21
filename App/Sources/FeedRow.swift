@@ -81,8 +81,9 @@ nonisolated struct FeedRow {
 nonisolated struct ProfileHeader {
     struct Tab {
         let title, path: String
-        let rect: CGRect
-        let current: Bool
+        let rect, line: CGRect
+        let middle: CGFloat
+        var current: Bool
     }
 
     let profile: Profile
@@ -202,16 +203,27 @@ nonisolated struct ProfileHeader {
         var tabsTop = bar + 1
         cursor = 14
         for (title, target) in [("Show all", base), ("Stories", base + "?show=stories"), ("Comments", base + "?show=comments")] {
-            let current = target == path, role: FontRole = current ? .semibold : .regular, w = Fonts.width(title, role, size)
+            let bold = Fonts.width(title, .semibold, size), w = max(bold, Fonts.width(title, .regular, size))
             if cursor + w > width - 8 {
                 cursor = 14
                 tabsTop += 34 + line
             }
-            text(title, cursor, middle: tabsTop + 17 + line / 2, role, size, current ? .ink : .active)
-            tabs.append(Tab(title: title, path: target, rect: CGRect(x: cursor - 6, y: tabsTop, width: w + 12, height: 34 + line), current: current))
+            let middle = tabsTop + 17 + line / 2
+            tabs.append(Tab(title: title, path: target, rect: CGRect(x: cursor - 6, y: tabsTop, width: w + 12, height: 34 + line),
+                            line: CGRect(x: cursor, y: middle + zoom.bar(5) + 4, width: bold, height: 1), middle: middle, current: target == path))
             cursor += w + 12
         }
         ink = flow.ink
         height = tabsTop + 34 + line + 1
+    }
+
+    var glyphs: [StoryRow.Text] {
+        ink.texts + tabs.flatMap { tab in [FontRole.regular, .semibold].map { StoryRow.Text(string: tab.title, x: 0, baseline: 0, role: $0, size: zoom.bar(14), tone: .ink) } }
+    }
+
+    func showing(_ path: String) -> Self {
+        var header = self
+        for i in header.tabs.indices { header.tabs[i].current = header.tabs[i].path == path }
+        return header
     }
 }

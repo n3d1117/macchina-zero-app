@@ -17,10 +17,18 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
 }
 
 final class Window: UIWindow {
+    private(set) var touchedAt: CGPoint?
+
     override func sendEvent(_ event: UIEvent) {
-        if event.allTouches?.contains(where: { $0.phase == .began }) == true { Session.shared.touch() }
+        if let touch = event.allTouches?.first(where: { $0.phase == .began }) {
+            Session.shared.touch()
+            touchedAt = touch.location(in: self)
+        }
         super.sendEvent(event)
     }
+
+    /// Swipes from the left edge belong to the system back gesture.
+    var touchedAtEdge: Bool { (touchedAt?.x ?? .infinity) < 24 }
 }
 
 final class Navigation: UINavigationController, UIGestureRecognizerDelegate, UINavigationControllerDelegate {
@@ -65,7 +73,7 @@ final class Navigation: UINavigationController, UIGestureRecognizerDelegate, UIN
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard viewControllers.count > 1, transitionCoordinator == nil else { return false }
         guard gestureRecognizer === interactiveContentPopGestureRecognizer, let pan = gestureRecognizer as? UIPanGestureRecognizer else { return true }
-        if let page = topViewController as? CanvasViewController, page.isSelecting || page.canPageBack || page.scrollView.code.claims(pan) { return false }
+        if let page = topViewController as? CanvasViewController, page.isSelecting || (view.window as? Window)?.touchedAtEdge != true && (page.canPageBack && page.swipesTabs(pan) || page.scrollView.code.claims(pan)) { return false }
         let velocity = pan.velocity(in: view)
         return velocity.x > abs(velocity.y)
     }
