@@ -705,7 +705,7 @@ final class ThreadScreen: CanvasPage {
     /// Waits for the whole thread before moving to a linked comment.
     private func seek() {
         guard !scrollView.isTracking else { return target = nil }
-        guard fold == nil, state != .loading, incoming.isEmpty, incomingBody == nil else { return }
+        guard scrollView.window != nil, fold == nil, state != .loading, incoming.isEmpty, incomingBody == nil else { return }
         guard let row = targetRow else {
             if state == .done { target = nil }
             return
@@ -732,8 +732,8 @@ final class ThreadScreen: CanvasPage {
         let top = tops[k] + gap(i), height = self.height(i), room = scrollView.bounds.height - safeArea.top - safeArea.bottom
         let target = height > room - 24 ? top - 12 : top + height / 2 - room / 2
         let limit = max(0, max(scrollView.contentSize.height, safeArea.top + bottom + safeArea.bottom) - scrollView.bounds.height)
-        let from = scrollView.contentOffset.y, to = min(limit, max(0, target))
-        scrollView.setContentOffset(scrollView.contentOffset, animated: false)
+        let to = min(limit, max(0, target)), from = min(max(scrollView.contentOffset.y, to - room), to + room)
+        scrollView.setContentOffset(CGPoint(x: 0, y: from), animated: false)
         glide = abs(to - from) < 1 ? nil : (from, to, CACurrentMediaTime())
     }
 }
