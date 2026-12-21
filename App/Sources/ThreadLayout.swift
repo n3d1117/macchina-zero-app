@@ -7,6 +7,7 @@ nonisolated enum ThreadBatch: @unchecked Sendable {
     case lead(StoryRow)
     case body(LeadBody, count: Int)
     case comments([CommentLayout])
+    case banner(Banner)
     case done
     case failed
 }

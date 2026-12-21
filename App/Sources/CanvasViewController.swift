@@ -10,6 +10,7 @@ protocol CanvasPage: ZeroKitIOSPageController {
     func browsed(_ id: String)
     func selectable(_ id: String) -> Selectable?
     func scrollCode(_ block: CodeBlock, to offset: CGFloat)
+    func sliding()
     func chrome(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?, tab: CGFloat)
     var chromeHeight: CGFloat { get }
     var chromeReach: CGFloat { get }
@@ -24,6 +25,7 @@ extension CanvasPage {
     func browsed(_ id: String) {}
     func selectable(_ id: String) -> Selectable? { nil }
     func scrollCode(_ block: CodeBlock, to offset: CGFloat) {}
+    func sliding() {}
 }
 
 struct Selectable {
@@ -66,9 +68,10 @@ extension Menu.Item {
 final class CanvasScrollView: UIScrollView {
     var target: (CGPoint) -> UIView? = { _ in nil }
     let code = CodeScroll()
+    let menu = MenuScroll()
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
-        if gestureRecognizer === panGestureRecognizer, code.claims(panGestureRecognizer) { return false }
+        if gestureRecognizer === panGestureRecognizer, code.claims(panGestureRecognizer) || menu.claims(panGestureRecognizer) { return false }
         if gestureRecognizer === panGestureRecognizer, let pager = superview as? Pager, pager.isScrollEnabled,
            case let velocity = panGestureRecognizer.velocity(in: self), pager.isMoving || abs(velocity.x) > abs(velocity.y) { return false }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
@@ -121,7 +124,9 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     private var touchedWhileSelecting = false
     private var menuRegions: [String] = []
     private var opening: Task<Void, Never>?
+    private var isSubscribing = false
     let refresher = Refresher()
+    private var revealComments = false
 
     var page: (any CanvasPage)?
     var subtitle: String? { nil }
@@ -142,6 +147,8 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
             guard let self else { return }
             highlight?.cancel()
             cancelOpening()
+            Dropdown.open = nil
+            page?.sliding()
             canvas.pressedID = nil
             scrollView.setContentOffset(scrollView.contentOffset, animated: false)
             scrollView.showsVerticalScrollIndicator = false
@@ -167,6 +174,10 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         scrollView.addSubview(textHost)
         scrollView.addSubview(scrollView.code)
         scrollView.addGestureRecognizer(scrollView.code.panGestureRecognizer)
+        scrollView.addSubview(scrollView.menu)
+        scrollView.addGestureRecognizer(scrollView.menu.panGestureRecognizer)
+        scrollView.menu.canvas = canvas
+        scrollView.menu.moved = { [weak self] in self?.canvas.requestRender() }
         scrollView.code.find = { [weak self] in self?.code(at: $0) }
         scrollView.code.moved = { [weak self] in self?.codeMoved($0, to: $1) }
         view.addSubview(pager)
@@ -203,6 +214,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
+        revealComments = false
         canvas.pressedID = nil
         refresher.prepare()
     }
@@ -333,6 +345,13 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
             guard let shown = shown(i) else { continue }
             if shown !== self { align(shown) }
             animating = (shown.page?.step(dt: dt, viewportPt: viewportPt, safeArea: safeArea, now: now) ?? false) || animating
+            if shown.revealComments, let thread = shown.page as? ThreadScreen {
+                let target = thread.chromeReach - thread.zoom.bar(87) - 1
+                let limit = max(0, shown.scrollView.contentSize.height - viewportPt.height)
+                let offset = min(target, limit)
+                if shown.scrollView.contentOffset.y != offset { shown.scrollView.contentOffset.y = offset }
+                if limit >= target { shown.revealComments = false }
+            }
             animating = shown.refresher.step(shown.scrollView) || animating
         }
         if let jump, CACurrentMediaTime() - jump.start >= 0.32 {
@@ -408,6 +427,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     }
 
     private func touched(_ touch: UITouch?) {
+        if touch != nil { revealComments = false }
         highlight?.cancel()
         guard !isFlashing else { return }
         canvas.pressedID = nil
@@ -482,6 +502,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
             case "new" where path.count == 1 && query.isEmpty: self = .page("/new")
             case "comments" where path.count == 1 && query.isEmpty: self = .page("/comments")
             case "communities" where path.count == 1 && query.isEmpty: self = .page("/communities")
+            case "following" where path.count == 1 && query.isEmpty: self = .page("/following")
             case "s":
                 guard let route = scoped("s", ["new", "comments"]) else { return nil }
                 self = route
@@ -509,7 +530,9 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
                 guard let self, !Task.isCancelled, navigationController?.topViewController === self,
                       navigationController?.transitionCoordinator == nil, presentedViewController == nil else { return }
                 if let story {
-                    navigationController?.pushViewController(ThreadViewController(story: story, comment: comment, newest: newest), animated: true)
+                    let thread = ThreadViewController(story: story, comment: comment, newest: newest)
+                    thread.revealComments = url.fragment() == "comments"
+                    navigationController?.pushViewController(thread, animated: true)
                 } else {
                     browse(url)
                 }
@@ -521,6 +544,33 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     func showInPlace(_ id: Int, comment: Int?, newest: Bool) -> Bool { false }
 
     func cancelOpening() { opening?.cancel() }
+
+    /// Like the banner's form: the button flips at once and settles on what the site answers.
+    func toggleSubscription(_ name: String, busy: @escaping (Bool) -> Void) {
+        guard !isSubscribing else { return }
+        guard case .member(let account) = Session.shared.state else { return logIn() }
+        let follow = !account.followed.contains(name), epoch = Session.shared.epoch
+        Session.shared.follow(name, follow)
+        isSubscribing = true
+        busy(true)
+        Task {
+            defer {
+                isSubscribing = false
+                busy(false)
+            }
+            do {
+                let data = try await MZClient().subscribe(name, follow, csrf: account.csrf)
+                if let viewer = try? await Self.viewer(data) { Session.shared.receive(viewer, from: epoch) }
+            } catch {
+                guard epoch == Session.shared.epoch else { return }
+                Session.shared.follow(name, !follow)
+                let toast = (navigationController as? Navigation)?.toast
+                if case ClientError.refused(let notice) = error { toast?.show(notice) } else { toast?.show("Please try again.") }
+            }
+        }
+    }
+
+    @concurrent private static func viewer(_ data: Data) async throws -> Viewer { try MZParser.viewer(data) }
 
     func logIn() { present(UINavigationController(rootViewController: LoginViewController()), animated: true) }
 
@@ -566,6 +616,11 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
             stack = [Self.page(path)]
         }
         navigationController.setViewControllers(stack, animated: false)
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        Dropdown.open = nil
     }
 
     override func viewDidDisappear(_ animated: Bool) {

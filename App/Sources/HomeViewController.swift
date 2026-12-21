@@ -25,6 +25,7 @@ final class HomeViewController: CanvasViewController {
         case "/": "Top"
         case "/new": "New"
         case "/comments": "Comments"
+        case "/following": "Following"
         default: path.split(separator: "?").first.map { $0.hasPrefix("/s/") ? "/" + $0.dropFirst(3) : String($0.dropFirst(3)) } ?? path
         }
     }
@@ -39,7 +40,9 @@ final class HomeViewController: CanvasViewController {
         screen.showAccount = { [weak self] in self?.showAccount() }
         screen.open = { [weak self] item in
             switch item {
-            case .story(let story): self?.navigationController?.pushViewController(ThreadViewController(story: story), animated: true)
+            case .story(var story):
+                if story.community == nil, let path = self?.path, path.hasPrefix("/s/") { story.community = path.split(separator: "?").first?.dropFirst(3).removingPercentEncoding }
+                self?.navigationController?.pushViewController(ThreadViewController(story: story), animated: true)
             case .comment(let comment): if let story = comment.source?.storyID { self?.open(Site.comment(comment.id, story: story)) }
             }
         }
@@ -51,6 +54,13 @@ final class HomeViewController: CanvasViewController {
             }
         }
         screen.tab = { [weak self] path in self?.switchTab(path) }
+        screen.subscribe = { [weak self] in
+            guard let self, path.hasPrefix("/s/"), let name = path.split(separator: "?").first?.dropFirst(3).removingPercentEncoding else { return }
+            toggleSubscription(name) { busy in
+                self.screen.subscribing = busy
+                self.canvas.requestRender()
+            }
+        }
     }
 
     override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
@@ -84,16 +94,23 @@ final class HomeViewController: CanvasViewController {
 
     private func refit() {
         screen.zoom = Zoom(traitCollection)
+        if let banner = screen.banner, banner.zoom != screen.zoom {
+            let zoom = screen.zoom
+            Task {
+                screen.banner = await HomeScreen.banner(banner.info, width: banner.width, zoom: zoom)
+                canvas.requestRender()
+            }
+        }
         let first = screen.stale(screen.zoom)
-        guard refitting == nil, !first.items.isEmpty || first.profile != nil else { return }
+        guard refitting == nil, !first.items.isEmpty || first.profile != nil || !first.stories.isEmpty else { return }
         let width = view.bounds.width, scale = traitCollection.displayScale
         refitting = Task {
             while true {
                 let zoom = screen.zoom, stale = screen.stale(zoom), path = path, generation = screen.generation
-                if stale.items.isEmpty, stale.profile == nil { break }
-                let fresh = await HomeScreen.layout(stale.items, profile: stale.profile, path: path, width: width, scale: scale, zoom: zoom)
+                if stale.items.isEmpty, stale.profile == nil, stale.stories.isEmpty { break }
+                let fresh = await HomeScreen.layout(stale.items, profile: stale.profile, stories: stale.stories, path: path, width: width, scale: scale, zoom: zoom)
                 guard path == self.path, generation == screen.generation else { continue }
-                screen.replace(fresh.rows, profile: fresh.profile)
+                screen.replace(fresh.rows, profile: fresh.profile, band: fresh.band)
             }
             refitting = nil
             canvas.requestRender()
@@ -117,7 +134,7 @@ final class HomeViewController: CanvasViewController {
         }
     }
 
-    private func fetch(_ next: String) async throws -> (rows: [FeedRow], profile: ProfileHeader?, next: String?) {
+    private func fetch(_ next: String) async throws -> (rows: [FeedRow], profile: ProfileHeader?, next: String?, banner: Banner?, band: HomeCommunities?) {
         let width = view.bounds.width, scale = traitCollection.displayScale, epoch = Session.shared.epoch, path = path
         let viewer: @Sendable (Data) -> Void = { html in
             if let viewer = try? MZParser.viewer(html) { Task { @MainActor in Session.shared.receive(viewer, from: epoch) } }
@@ -133,8 +150,8 @@ final class HomeViewController: CanvasViewController {
             }
             profile = nil
         }
-        let fresh = await HomeScreen.layout(page.items, profile: profile, path: path, width: width, scale: scale, zoom: screen.zoom)
-        return (fresh.rows, fresh.profile, page.next)
+        let fresh = await HomeScreen.layout(page.items, profile: profile, stories: next == "/" ? page.communityStories : [], path: path, width: width, scale: scale, zoom: screen.zoom)
+        return (fresh.rows, fresh.profile, page.next, await HomeScreen.banner(page.info, width: width, zoom: screen.zoom), fresh.band)
     }
 
     override func refresh() async -> Bool {
@@ -146,7 +163,8 @@ final class HomeViewController: CanvasViewController {
             if screen.isEmpty { screen.fail() }
             return false
         }
-        screen.reload(fresh.rows, profile: fresh.profile, next: fresh.next)
+        screen.reload(fresh.rows, profile: fresh.profile, band: fresh.band, next: fresh.next)
+        screen.banner = fresh.banner ?? screen.banner
         if let header = fresh.profile, let tabs {
             for i in tabs.paths.indices where i != tabIndex {
                 if let other = tabs.loaded(i) as? HomeViewController, other.screen.zoom == header.zoom { other.screen.replace([], profile: header.showing(other.path)) }
@@ -163,7 +181,8 @@ final class HomeViewController: CanvasViewController {
             do {
                 let fresh = try await fetch(next)
                 guard !Task.isCancelled else { return }
-                screen.append(fresh.rows, profile: fresh.profile, next: fresh.next)
+                screen.append(fresh.rows, profile: fresh.profile, band: fresh.band, next: fresh.next)
+                screen.banner = fresh.banner ?? screen.banner
                 refit()
             } catch {
                 guard !Task.isCancelled else { return }

@@ -17,8 +17,71 @@ struct PageParser {
     }
 
     mutating func feed() throws(ParseError) -> FeedPage {
+        let info = try communityInfo()
         try s.require("<main id=\"main\">")
-        return try feedItems()
+        var page = try feedItems()
+        page.info = info
+        page.communityStories = try communityStories()
+        return page
+    }
+
+    private func communityStories() throws(ParseError) -> [CommunityStory] {
+        guard let start = s.find("<details id=\"from-communities\"", from: s.pos) else { return [] }
+        guard let end = s.find("</details>", from: start) else { throw .missing("</details>", offset: start) }
+        var list = s.slice(start, end), stories: [CommunityStory] = []
+        while list.skip("<li>") {
+            let range = try list.take(until: "</li>")
+            var row = s.slice(range.lowerBound, range.upperBound)
+            try row.require("<a class=\"community-label\" href=\"/s/")
+            let name = s.text(try row.take(until: "\""))
+            try row.require("<a class=\"headline\" href=\"/item/")
+            let id = try row.integer()
+            try row.require(">")
+            let title = s.text(try row.take(until: "</a>"))
+            try row.require("<time title=\"")
+            guard let time = s.date(try row.take(until: "\"")) else { throw .missing("story date", offset: row.pos) }
+            try row.require("<a class=\"community-count\"")
+            try row.require("<span>")
+            stories.append(CommunityStory(id: id, community: name, title: title, time: time, commentCount: try row.integer()))
+        }
+        return stories
+    }
+
+    /// The banner's `[info]` disclosure on a community page.
+    private mutating func communityInfo() throws(ParseError) -> CommunityInfo? {
+        guard let main = s.find("<main id=\"main\">", from: s.pos), let start = s.find("<details class=\"sub-info\">", from: s.pos, to: main) else { return nil }
+        guard let banner = s.find("class=\"community-name\">", from: s.pos, to: start), let link = s.find("<a href=\"/s/", from: banner, to: start) else {
+            throw .missing("community-name", offset: start)
+        }
+        s.pos = link + 12
+        let name = s.text(try s.take(until: "\""))
+        s.pos = start
+        try s.require("<summary>")
+        guard let label = s.find("<strong>[info]</strong>", from: s.pos) else { throw .missing("[info]", offset: s.pos) }
+        var description: String?
+        if let span = s.find("<span>", from: s.pos, to: label) {
+            s.pos = span + 6
+            description = s.text(try s.take(until: "</span>"))
+        }
+        try s.require("<span>Opened ")
+        let opened = s.text(try s.take(until: "</span>"))
+        try s.require("<ul class=\"sub-founders\">")
+        guard let end = s.find("</ul>", from: s.pos) else { throw .missing("</ul>", offset: s.pos) }
+        var founders: [CommunityInfo.Founder] = []
+        while let item = s.find("<li>", from: s.pos, to: end) {
+            let close = s.find("</li>", from: item, to: end) ?? end
+            let creator = s.find("<small>[creator]</small>", from: item, to: close) != nil
+            if let link = s.find("<a class=\"author\" href=\"/u/", from: item, to: close) {
+                s.pos = link + 27
+                let name = s.text(try s.take(until: "\""))
+                founders.append(.init(name: name, avatar: try avatar(), isCreator: creator))
+            } else if s.find("[deleted]", from: item, to: close) != nil {
+                founders.append(.init(name: "[deleted]", avatar: nil, isCreator: creator))
+            }
+            s.pos = close
+        }
+        s.pos = end
+        return CommunityInfo(name: name, description: description, opened: opened, founders: founders)
     }
 
     private mutating func feedItems() throws(ParseError) -> FeedPage {
@@ -71,9 +134,10 @@ struct PageParser {
     }
 
     mutating func threadHeader() throws(ParseError) -> ThreadHeader {
+        let info = try communityInfo()
         try s.require("<section class=\"lead\">")
         guard let end = s.find("</section>", from: s.pos) else { throw .missing("</section>", offset: s.pos) }
-        var header = ThreadHeader(id: 0, story: nil, markdown: "", commentCount: 0, isClosed: false)
+        var header = ThreadHeader(id: 0, story: nil, markdown: "", commentCount: 0, isClosed: false, info: info)
         if let start = s.find("<article class=\"story", from: s.pos, to: end) {
             guard let close = s.find("</article>", from: start, to: end) else { throw .missing("</article>", offset: start) }
             header.story = try story(start, close)
@@ -133,6 +197,7 @@ struct PageParser {
     }
 
     mutating func viewer() throws(ParseError) -> Viewer {
+        let followed = try subscriptions()
         try s.require("<div class=\"tools\">")
         guard let login = s.find("<a class=\"login\" href=\"/", from: s.pos) else { throw .missing("login", offset: s.pos) }
         if s.has("<a class=\"login\" href=\"/login", at: login) { return .guest }
@@ -145,7 +210,22 @@ struct PageParser {
         try s.require("data-balance>")
         let balance = try s.integer()
         let held = s.skip("<form hidden id=\"visit\"") && s.skip("data-held=\"") ? try s.integer() : 0
-        return .member(Account(name: name, avatar: picture, balance: balance, held: held, csrf: csrf))
+        return .member(Account(name: name, avatar: picture, balance: balance, held: held, csrf: csrf, followed: followed))
+    }
+
+    /// The header's Communities menu, which the site renders only for members who follow something.
+    private mutating func subscriptions() throws(ParseError) -> [String] {
+        guard let menu = s.find("<details class=\"community-menu\">", from: s.pos),
+              let group = s.find("<div class=\"subscriptions\"", from: menu), let close = s.find("</div>", from: group) else { return [] }
+        let start = s.pos
+        defer { s.pos = start }
+        var names: [String] = []
+        s.pos = group
+        while let link = s.find("<a href=\"/s/", from: s.pos, to: close) {
+            s.pos = link + 12
+            names.append(s.text(try s.take(until: "\"")))
+        }
+        return names
     }
 
     mutating func communities() throws(ParseError) -> CommunitiesPage {

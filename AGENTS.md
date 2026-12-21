@@ -15,7 +15,7 @@ Native iOS 26+ reader for https://macchinazero.com. UIKit shell, everything visi
 - Never parse or lay out text on the main thread while scrolling. The app defaults to `MainActor`; mark off-main types `nonisolated`
 - Anything tappable needs a `pen.hit` region: it drives taps, highlights, menus and VoiceOver.
 - Scale sizes with `Zoom` so Dynamic Type works.
-- Light and dark follow the system.
+- Light and dark follow the system, unless the header theme picker overrides it, like the site.
 - Match the website's look.
 - Almost no code comments, unless necessary.
 - No extra tooling or fixtures or dependencies

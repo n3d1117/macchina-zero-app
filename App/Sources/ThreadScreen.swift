@@ -16,6 +16,17 @@ final class ThreadScreen: CanvasPage {
     let newest: Bool
     var layoutChanged: () -> Void = {}
     var vote: (Int, Votes.Request, @escaping () -> Void) -> Void = { _, _, _ in }
+    var subscribe: () -> Void = {}
+    var subscribing = false
+    private var community: (name: String, mark: (rects: [CGRect], width: Int))?
+    var banner: Banner?
+    var communityName: String? { community?.name }
+    private var spring = Spring()
+    /// How far the opening details push the story and comments below the banner.
+    private var push: CGFloat { (banner?.extra ?? 0) * max(0, spring.value) }
+    private var bannerState: Pen.BannerState? {
+        community.map { Pen.BannerState(layout: banner, open: spring.value, subscription: .of($0.name), busy: subscribing) }
+    }
     /// The comment whose reaction panel is open.
     private var picking: Int? { didSet { if picking != oldValue { choosing = nil } } }
     /// The reaction sent from the open panel, lit until the site answers.
@@ -74,6 +85,8 @@ final class ThreadScreen: CanvasPage {
         self.scrollView = scrollView
         self.atlas = atlas
         self.scale = Float(scale)
+        community = story.community.map { ($0, Wordmark.runs($0)) }
+        banner = other?.banner
         if let other, other.zoom == zoom, other.width == width {
             lead = other.lead
             body = other.body ?? other.incomingBody
@@ -93,6 +106,12 @@ final class ThreadScreen: CanvasPage {
             prepared = 0
             self.count = count
         case .comments(let list): incoming += list
+        case .banner(let fresh):
+            banner = fresh
+            if community == nil {
+                community = (fresh.info.name, Wordmark.runs(fresh.info.name))
+                needsLayout = true
+            }
         case .done: state = .done
         case .failed: state = .failed
         }
@@ -129,7 +148,7 @@ final class ThreadScreen: CanvasPage {
         case .lead(let row): row.zoom == zoom
         case .body(let body, _): body.zoom == zoom
         case .comments(let list): list.first.map { $0.zoom == zoom } ?? true
-        case .done, .failed: true
+        case .banner, .done, .failed: true
         }
     }
 
@@ -198,7 +217,7 @@ final class ThreadScreen: CanvasPage {
 
     // MARK: Geometry
 
-    private var head: CGFloat { Pen.toolbarHeight(community: false, tabs: false) }
+    private var head: CGFloat { Pen.toolbarHeight(community: community != nil, tabs: false) }
 
     private var barTop: CGFloat {
         let top = head + lead.height
@@ -344,9 +363,11 @@ final class ThreadScreen: CanvasPage {
             fold = f
             if t >= 1 { finishFold() }
         }
+        let springing = spring.step(dt)
         var total = bottom + (fold.map { $0.height * $0.openness } ?? 0)
         if state == .loading { total = max(total, commentsTop + 160) }
         if let message { total = messageTop + messageHeight(messageLines(message).count) }
+        total += push
         clamp(to: safeArea.top + total + safeArea.bottom)
         let height = max(safeArea.top + total + safeArea.bottom, min(scrollView.contentSize.height, scrollView.contentOffset.y + viewportPt.height))
         let size = CGSize(width: viewportPt.width, height: height)
@@ -362,7 +383,7 @@ final class ThreadScreen: CanvasPage {
                 if t >= 1 { glide = nil }
             }
         }
-        return preparing || fold != nil || glide != nil || (target != nil && state != .failed) || scrollView.isTracking || scrollView.isDecelerating
+        return preparing || springing || fold != nil || glide != nil || (target != nil && state != .failed) || scrollView.isTracking || scrollView.isDecelerating
     }
 
     private func finishFold() {
@@ -409,9 +430,10 @@ final class ThreadScreen: CanvasPage {
         let width = viewportPt.width
         ctx.clearColor = pen.theme.paper
         if ctx.pagePt == nil {
-            if top + head > -pen.margin { pen.toolbar(width: width, y: top, selected: nil, zoom: zoom, tabs: false) }
-            drawLead(pen, width, top + head, tab: newest ? 1 : 0)
+            if top + head + push > -pen.margin { pen.toolbar(width: width, y: top, selected: nil, zoom: zoom, community: community, tabs: false, banner: bannerState) }
         }
+        let top = top + push
+        if ctx.pagePt == nil { drawLead(pen, width, top + head, tab: newest ? 1 : 0) }
 
         let shift = fold.map { $0.height * $0.openness } ?? 0
         let view = (low: -top - pen.margin, high: viewportPt.height - top + pen.margin)
@@ -456,13 +478,13 @@ final class ThreadScreen: CanvasPage {
         }
     }
 
-    var chromeHeight: CGFloat { head }
-    var chromeReach: CGFloat { commentsTop }
+    var chromeHeight: CGFloat { head + push }
+    var chromeReach: CGFloat { commentsTop + push }
 
     func chrome(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?, tab: CGFloat) {
         let pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark, pressed: pressedID)
-        if top + head > -pen.margin { pen.toolbar(width: viewportPt.width, y: top, selected: nil, zoom: zoom, tabs: false) }
-        drawLead(pen, viewportPt.width, top + head, tab: tab)
+        if top + head + push > -pen.margin { pen.toolbar(width: viewportPt.width, y: top, selected: nil, zoom: zoom, community: community, tabs: false, banner: bannerState) }
+        drawLead(pen, viewportPt.width, top + head + push, tab: tab)
     }
 
     func lacks(_ id: Int) -> Bool { state == .done && !rows.contains { $0.id == id } && !incoming.contains { $0.id == id } }
@@ -613,11 +635,11 @@ final class ThreadScreen: CanvasPage {
         let width = width
         if id == "body.lead" {
             guard let body, body.height > 0 else { return nil }
-            return Selectable(frame: CGRect(x: 0, y: safeArea.top + head + lead.height + 7, width: width, height: body.height), ink: body.ink, shifts: shifts(id, body.ink),
+            return Selectable(frame: CGRect(x: 0, y: safeArea.top + push + head + lead.height + 7, width: width, height: body.height), ink: body.ink, shifts: shifts(id, body.ink),
                               text: { ThreadLayout.text(body.markdown, story: true, x: 14, width: width - 28, zoom: body.zoom) })
         }
         guard let i = Int(id.dropFirst(5)), i < rows.count, rows[i].live, !collapsed[i], let k = index(of: i) else { return nil }
-        let row = rows[i], y = safeArea.top + tops[k] + gap(i) + row.headingHeight + CommentLayout.gap
+        let row = rows[i], y = safeArea.top + push + tops[k] + gap(i) + row.headingHeight + CommentLayout.gap
         return Selectable(frame: CGRect(x: 0, y: y, width: width, height: row.bodyHeight), ink: row.body, shifts: shifts(id, row.body),
                           text: { ThreadLayout.text(row.comment.markdown, story: false, x: row.contentX, width: row.right - row.contentX, zoom: row.zoom) })
     }
@@ -626,6 +648,17 @@ final class ThreadScreen: CanvasPage {
 
     func handleTap(id: String, pointPt: CGPoint) {
         let parts = id.split(separator: ".")
+        switch parts.first {
+        case "info":
+            spring.target = spring.target == 0 ? 1 : 0
+            return
+        case "subscribe": return subscribe()
+        case "community": return community.map { perform(.open(Site.community($0.name))) } ?? ()
+        case "founder":
+            if let n = parts.last.flatMap({ Int($0) }), let banner, n < banner.founders.count { perform(.open(Site.profile(banner.founders[n].founder.name))) }
+            return
+        default: break
+        }
         let shown = tip?.id ?? picking
         if !["react", "pick", "picker"].contains(parts.first) { picking = nil }
         tip = nil
@@ -669,7 +702,7 @@ final class ThreadScreen: CanvasPage {
 
     private func revealHeading(_ i: Int) {
         guard let k = index(of: i) else { return }
-        let heading = tops[k] + gap(i)
+        let heading = tops[k] + gap(i) + push
         if scrollView.contentOffset.y > heading { scrollView.setContentOffset(CGPoint(x: 0, y: max(0, heading - 12)), animated: true) }
     }
 
@@ -729,7 +762,7 @@ final class ThreadScreen: CanvasPage {
         if needsLayout { relayout() }
         unfold(i)
         guard let k = index(of: i) else { return }
-        let top = tops[k] + gap(i), height = self.height(i), room = scrollView.bounds.height - safeArea.top - safeArea.bottom
+        let top = tops[k] + gap(i) + push, height = self.height(i), room = scrollView.bounds.height - safeArea.top - safeArea.bottom
         let target = height > room - 24 ? top - 12 : top + height / 2 - room / 2
         let limit = max(0, max(scrollView.contentSize.height, safeArea.top + bottom + safeArea.bottom) - scrollView.bounds.height)
         let to = min(limit, max(0, target)), from = min(max(scrollView.contentOffset.y, to - room), to + room)

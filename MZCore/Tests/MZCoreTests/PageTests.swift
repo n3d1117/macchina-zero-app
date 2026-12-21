@@ -134,6 +134,27 @@ private let communities = #"<form class="community-search"></form><ol class="dir
 
 private func tools(_ login: String) -> [UInt8] { Array((#"<div class="tools">"# + login + "</div>").utf8) }
 
+struct CommunityInfoTests {
+    @Test func foundersAndOpening() throws {
+        let html = #"<div class="community-banner"><h1 class="community-name"><a href="/s/ai"><span>/ai</span></a></h1><details class="sub-info"><summary><span>Tutto su &amp; AI</span> <strong>[info]</strong></summary><div class="sub-details"><div class="sub-info-row"><strong>Founders</strong>"#
+            + #"<span>Opened 11 Dec 2026, 09:46 UTC</span></div><ul class="sub-founders"><li><a class="author" href="/u/remo">"# + avatar
+            + #" <span>remo</span></a><small>[creator]</small></li><li>[deleted]</li></ul></div></details><main id="main">"# + story(1)
+        let page = try MZParser.feed(Array(html.utf8))
+        let info = try #require(page.info)
+        #expect(info.opened == "11 Dec 2026, 09:46 UTC")
+        #expect(info.description == "Tutto su & AI")
+        #expect(info.name == "ai")
+        #expect(info.founders.map(\.name) == ["remo", "[deleted]"])
+        #expect(info.founders.map(\.isCreator) == [true, false])
+        #expect(info.founders[0].avatar != nil)
+        #expect(page.items.count == 1)
+        #expect(try MZParser.feed(Array((#"<main id="main">"# + story(1)).utf8)).info == nil)
+        let lead = html.replacing(story(1), with: thread)
+        #expect(try MZParser.thread(Array(lead.utf8)).header.info?.founders.count == 2)
+        #expect(try MZParser.thread(Array(thread.utf8)).header.info == nil)
+    }
+}
+
 struct MemberTests {
     @Test func viewer() throws {
         #expect(try MZParser.viewer(tools(#"<a class="login" href="/login">Log in</a>"#)) == .guest)
@@ -142,6 +163,11 @@ struct MemberTests {
         guard case .member(let account) = try MZParser.viewer(html) else { Issue.record("not a member"); return }
         #expect((account.name, account.balance, account.held, account.csrf) == ("remo", 42, 8, "t0-k_n"))
         #expect(account.avatar != nil)
+        #expect(account.followed.isEmpty)
+        let menu = #"<details class="community-menu"><summary>Communities</summary><div class="destinations"><a href="/">x</a><div class="subscriptions" role="group">"#
+            + #"<a href="/s/ai" aria-current="true">/ai</a><a href="/s/music">/music</a></div><a href="/communities">all</a></div></details>"#
+        guard case .member(let following) = try MZParser.viewer(Array(menu.utf8) + html) else { Issue.record("not a member"); return }
+        #expect(following.followed == ["ai", "music"])
     }
 
     @Test func reactionPickerIsNotCounted() throws {
@@ -159,6 +185,33 @@ struct MemberTests {
 }
 
 struct PageTests {
+    @Test func homeCommunities() throws {
+        let home = """
+        <main id="main">\(story(1))
+        <div class="pager"><a href="/?page=2">More →</a></div>
+        """
+        let section = """
+        <details id="from-communities" open><summary>From your communities</summary>
+        <a class="from-all" href="/following">See all<span>&nbsp;→</span></a>
+        <ul><li><a class="community-label" href="/s/ai">/ai</a>
+        <a class="headline" href="/item/42/a_b">A &amp; B</a>
+        <time title="19 Dec 2026, 17:49 UTC">1h ago</time>
+        <a class="community-count" aria-label="12 comments" href="/item/42/a_b#comments"><svg></svg><span>12</span></a></li>
+        <li><a class="community-label" href="/s/ios">/ios</a>
+        <a class="headline" href="/item/7">Swift</a>
+        <time title="19 Dec 2026, 17:49 UTC">1h ago</time>
+        <a class="community-count" href="/item/7#comments"><span>0</span></a></li></ul></details>
+        """
+        let page = try MZParser.feed((home + section).utf8)
+        #expect(page.next == "/?page=2")
+        #expect(page.stories.map(\.id) == [1])
+        #expect(page.communityStories == [
+            CommunityStory(id: 42, community: "ai", title: "A & B", time: 1797702540, commentCount: 12),
+            CommunityStory(id: 7, community: "ios", title: "Swift", time: 1797702540, commentCount: 0)
+        ])
+        #expect(try MZParser.feed(home.utf8).communityStories.isEmpty)
+    }
+
     @Test func moderatorBadgeBelongsToEachPost() throws {
         let page = try MZParser.profile(Array(profile.utf8))
         #expect(page.profile.spentIsMinimum)

@@ -225,6 +225,7 @@ final class CommunitiesScreen: CanvasPage {
             links["link.\(link.id)"] = link.url
             pen.hit("link.\(link.id)", rect, role: .link, label: link.label, z: 1, radius: 4)
         }
+        if ctx.pagePt == nil { pen.dropdowns(width: width, tabs: top + 40, height: viewportPt.height, zoom: zoom, path: "/communities") }
     }
 
     var chromeHeight: CGFloat { Self.top }
@@ -243,6 +244,7 @@ final class CommunitiesScreen: CanvasPage {
     private func proposal(_ name: String) -> URL { Site.community(name) }
 
     func handleTap(id: String, pointPt: CGPoint) {
+        if Dropdown.tap(id, go: tab) { return }
         switch id {
         case "login": return logIn()
         case "account": return showAccount()

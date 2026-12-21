@@ -115,6 +115,30 @@ public struct FeedPage: Sendable, Hashable {
     public var items: [FeedItem]
     public var previous: String?
     public var next: String?
+    public var info: CommunityInfo?
+    public var communityStories: [CommunityStory] = []
+}
+
+public struct CommunityStory: Sendable, Hashable, Identifiable {
+    public var id: Int
+    public var community: String
+    public var title: String
+    public var time: Int
+    public var commentCount: Int
+}
+
+public struct CommunityInfo: Sendable, Hashable {
+    public struct Founder: Sendable, Hashable {
+        /// `[deleted]` for a closed account.
+        public var name: String
+        public var avatar: Avatar?
+        public var isCreator: Bool
+    }
+
+    public var name: String
+    public var description: String?
+    public var opened: String
+    public var founders: [Founder]
 }
 
 public struct ThreadHeader: Sendable, Hashable {
@@ -123,6 +147,8 @@ public struct ThreadHeader: Sendable, Hashable {
     public var markdown: String
     public var commentCount: Int
     public var isClosed: Bool
+    /// The community banner's details, for a story in a community.
+    public var info: CommunityInfo?
 }
 
 public struct ThreadPage: Sendable, Hashable {
@@ -176,6 +202,8 @@ public struct Account: Sendable, Hashable {
     /// Set aside for community proposals. Counts toward the mining limit.
     public var held: Int
     public var csrf: String
+    /// The communities in the header menu, in the site's order.
+    public var followed: [String]
 }
 
 public enum Viewer: Sendable, Hashable {

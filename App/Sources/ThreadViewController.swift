@@ -65,6 +65,13 @@ final class ThreadViewController: CanvasViewController {
         screen.logIn = { [weak self] in self?.logIn() }
         screen.showAccount = { [weak self] in self?.showAccount() }
         screen.layoutChanged = { [weak self] in self?.layoutChanged() }
+        screen.subscribe = { [weak self, weak screen] in
+            guard let name = screen?.communityName else { return }
+            self?.toggleSubscription(name) { busy in
+                screen?.subscribing = busy
+                self?.canvas.requestRender()
+            }
+        }
         screen.sort = { [weak self] in self?.sort($0, jump: $1) }
         screen.vote = { [weak self] id, request, done in
             self?.vote(id, request) {
@@ -98,6 +105,13 @@ final class ThreadViewController: CanvasViewController {
     }
 
     private func refit() {
+        if let screen, let banner = screen.banner, banner.zoom != screen.zoom {
+            let zoom = screen.zoom
+            Task {
+                screen.banner = await Self.banner(banner.info, width: banner.width, zoom: zoom)
+                canvas.requestRender()
+            }
+        }
         guard refitting == nil, screen?.stale() != nil else { return }
         let width = view.bounds.width, scale = traitCollection.displayScale, now = Int(Date().timeIntervalSince1970)
         refitting = Task { [weak self] in
@@ -141,6 +155,8 @@ final class ThreadViewController: CanvasViewController {
     @concurrent private static func lead(_ story: Story, width: CGFloat, scale: CGFloat, zoom: Zoom, now: Int) async -> StoryRow {
         StoryRow(story, width: width, scale: scale, zoom: zoom, now: now, lead: true)
     }
+
+    @concurrent private static func banner(_ info: CommunityInfo, width: CGFloat, zoom: Zoom) async -> Banner { Banner(info, width: width, zoom: zoom) }
 
     @concurrent private static func refit(_ stale: ThreadScreen.Stale, _ layout: ThreadLayout) async -> (LeadBody?, [CommentLayout]) {
         var layout = layout
@@ -192,6 +208,7 @@ final class ThreadViewController: CanvasViewController {
                 case .header(let header):
                     if let story = header.story { continuation.yield(.lead(StoryRow(story, width: width, scale: scale, zoom: zoom, now: now, lead: true))) }
                     continuation.yield(.body(layout.body(header.markdown), count: header.commentCount))
+                    if let info = header.info { continuation.yield(.banner(Banner(info, width: width, zoom: zoom))) }
                 case .comments(let comments):
                     continuation.yield(.comments(layout.comments(comments)))
                 case .viewer(let viewer):

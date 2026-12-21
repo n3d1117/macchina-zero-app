@@ -109,6 +109,13 @@ final class Session {
         }
     }
 
+    func follow(_ name: String, _ follows: Bool) {
+        guard case .member(var account) = state else { return }
+        account.followed.removeAll { $0 == name }
+        if follows { account.followed.append(name) }
+        state = .member(account)
+    }
+
     func update(balance: Int) {
         guard case .member(var account) = state else { return }
         account.balance = balance

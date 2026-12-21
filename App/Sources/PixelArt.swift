@@ -16,6 +16,12 @@ nonisolated enum Icon: String {
     case react = "M5 1h6v1h2v1h1v2h1v6h-1v2h-1v1h-2v1H5v-1H3v-1H2v-2H1V5h1V3h1V2h2zM5 2v1H3v2H2v6h1v2h2v1h6v-1h2v-2h1V5h-1V3h-2V2zM5 5h2v2H5zM9 5h2v2H9zM4 9h2v1h4V9h2v1h-1v1h-1v1H6v-1H5v-1H4z"
     case reactMore = "M5 1h5v1H5v1H3v2H2v6h1v2h2v1h6v-1h2v-2h1V6h1v5h-1v2h-1v1h-2v1H5v-1H3v-1H2v-2H1V5h1V3h1V2h2zM13 0h1v2h2v1h-2v2h-1V3h-2V2h2zM5 5h2v2H5zM9 5h2v2H9zM4 9h2v1h4V9h2v1h-1v1h-1v1H6v-1H5v-1H4z"
     case external = "M1 3h6v2H3v8h8V9h2v6H1zM9 1h6v6h-2V5h-1v1h-1v1h-1v1H9v1H8v1H6V8h1V7h1V6h1V5h1V4h1V3H9z"
+    case system = "M1 1h14v1h1v9h-1v1H9v1h3v2H4v-2h3v-1H1v-1H0V2h1zM2 3v7h12V3zM8 4h5v5H8z"
+    case sun = "M7 0h2v3H7zM7 13h2v3H7zM0 7h3v2H0zM13 7h3v2h-3zM2 2h2v2H2zM12 2h2v2h-2zM2 12h2v2H2zM12 12h2v2h-2zM6 4h4v1h1v1h1v4h-1v1h-1v1H6v-1H5v-1H4V6h1V5h1z"
+    case moon = "M6 1h3v1H8v1H7v5h1v1h1v1h5V9h1v2h-1v1h-1v1h-1v1h-2v1H5v-1H3v-2H2v-2H1V6h1V4h1V3h1V2h2zM12 1h1v2h2v1h-2v2h-1V4h-2V3h2z"
+    case chevron = "M3 5h10v2h-2v2H9v2H7V9H5V7H3z"
+    case chevronUp = "M7 5h2v2h2v2h2v2H3V9h2V7h2z"
+    case check = "M2 7h2v2h2V7h2V5h2V3h4v2h-2v2H10v2H8v2H6v2H4V11H2z"
 }
 
 nonisolated enum PixelArt {
@@ -51,6 +57,19 @@ nonisolated enum PixelArt {
             art(##"fill="#282442" d="M1 1h8v1h1v1h12v1h1v1h1v14H1v-1H0V2h1z" fill="#8ca9df" d="M1 2h7v1h1v1h13v2H1zM1 7h21v10H1z""##
                 + ##"fill="#d7e6ff" d="M1 2h7v1H2v3H1zM1 7h21v1H2v8H1z" fill="#526ea7" d="M21 8h1v9H1v-1h20z""##,
                 in: CGRect(x: 0, y: size / 12, width: size, height: size * 5 / 6), units: CGSize(width: 24, height: 20), c)
+        }
+    }
+
+    static func computer(size: CGFloat, scale: CGFloat) -> CGImage? {
+        draw(width: size, height: size, scale: scale) { c in
+            art(resource("computer"), in: CGRect(x: 0, y: size * 3 / 52, width: size, height: size * 23 / 26), units: CGSize(width: 26, height: 23), c)
+        }
+    }
+
+    static func following(size: CGFloat, scale: CGFloat) -> CGImage? {
+        draw(width: size, height: size, scale: scale) { c in
+            art(##"fill="#508f9f" d="M1 1h16v3h3v3h1v12H5v-3H2v-3H1z" fill="#92ecc4" d="M1 1h16v2H3v10H1zM4 4h15v2H6v10H4zM7 7h14v12H7z""##
+                + ##"fill="#24243e" d="M9 10h10v2H9zM9 14h7v2H9z""##, in: CGRect(x: 0, y: size / 22, width: size, height: size * 10 / 11), units: CGSize(width: 22, height: 20), c)
         }
     }
 

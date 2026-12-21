@@ -105,6 +105,16 @@ public struct MZClient: Sendable {
         }
     }
 
+    /// Follows or leaves a community like the banner's form. Answers with the community page the site redirects to.
+    public func subscribe(_ sub: String, _ follow: Bool, csrf: String) async throws -> Data {
+        let (data, response) = try await send("/subscribe", [("csrf", csrf), ("sub", sub), ("action", follow ? "subscribe" : "unsubscribe")])
+        guard response.statusCode == 200 else {
+            if let notice = MZParser.notice(data) { throw ClientError.refused(notice) }
+            throw ClientError.status(response.statusCode)
+        }
+        return data
+    }
+
     /// Takes the cookie itself, so the app can forget it before the server answers.
     public func logOut(csrf: String, session token: String) async throws { _ = try await post("/logout", ["csrf": csrf], session: token) }
 
