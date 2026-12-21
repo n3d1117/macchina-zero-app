@@ -308,3 +308,17 @@ struct VoteTests {
         #expect(MZParser.notice(Array(html.utf8)) == "Not enough streetcred. This vote costs 3. Keep reading to earn streetcred automatically.")
     }
 }
+
+struct SearchTests {
+    private func page(_ content: String) -> [UInt8] { Array(#"<main id="main"><form class="bar title-search"></form>\#(content)"#.utf8) }
+
+    @Test func feedback() throws {
+        let none = try MZParser.feed(page(#"<div class="empty search-feedback" role="status">No stories match “&lt;b&gt; &amp; c&#39;è”.</div>"#))
+        #expect(none.items.isEmpty)
+        #expect(none.message == "No stories match “<b> & c'è”.")
+        #expect(try MZParser.feed(page(#"<div class="empty search-tips">Enter a word</div>"#)).message == nil)
+    }
+
+    @Test(arguments: [("redis", "redis"), ("site:github.com", "site%3Agithub.com"), ("c++ & più", "c%2B%2B%20%26%20pi%C3%B9"), ("a=b#c?d", "a%3Db%23c%3Fd")])
+    func path(query: String, encoded: String) { #expect(MZClient.search(query) == "/search?q=" + encoded) }
+}

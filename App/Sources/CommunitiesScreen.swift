@@ -192,7 +192,7 @@ final class CommunitiesScreen: CanvasPage {
         let width = viewportPt.width
         ctx.clearColor = pen.theme.paper
         if top > 0 { pen.fill(CGRect(x: 0, y: 0, width: width, height: top), Theme.night) }
-        if ctx.pagePt == nil, top + Self.top > -pen.margin { pen.toolbar(width: width, y: top, selected: 3, zoom: zoom) }
+        if ctx.pagePt == nil, top + Self.top > -pen.margin { pen.toolbar(width: width, y: top, zoom: zoom, toolbar) }
         let y = top + Self.top
         if let message {
             let retry = y + (layout?.height ?? 0)
@@ -228,12 +228,13 @@ final class CommunitiesScreen: CanvasPage {
         if ctx.pagePt == nil { pen.dropdowns(width: width, tabs: top + 40, height: viewportPt.height, zoom: zoom, path: "/communities") }
     }
 
+    var toolbar: Toolbar { Toolbar(selected: 3) }
     var chromeHeight: CGFloat { Self.top }
     var chromeReach: CGFloat { Self.top + 30 }
 
     func chrome(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?, tab: CGFloat) {
         let pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark, pressed: pressedID)
-        if top + Self.top > -pen.margin { pen.toolbar(width: viewportPt.width, y: top, selected: tab, zoom: zoom) }
+        if top + Self.top > -pen.margin { pen.toolbar(width: viewportPt.width, y: top, zoom: zoom, Toolbar(selected: tab)) }
     }
 
     private func index(_ id: String, _ prefix: String) -> Int? {

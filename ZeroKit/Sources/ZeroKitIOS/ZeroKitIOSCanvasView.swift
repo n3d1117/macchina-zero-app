@@ -121,6 +121,8 @@ public final class ZeroKitIOSCanvasView: UIView, UIGestureRecognizerDelegate {
     private var isPinchActive: Bool = false
     private var axElements: [String: CanvasAccessibilityElement] = [:]
     private var orderedAXElements: [CanvasAccessibilityElement] = []
+    /// Real views over the canvas, such as text fields, for VoiceOver to read first.
+    public var accessibleViews: [UIView] = []
     public var onAccessibilityScroll: (UIAccessibilityScrollDirection) -> Bool = { _ in false }
     public var onAccessibilityFocus: (CGRect) -> Void = { _ in }
     public var accessibilityActions: (String) -> [UIAccessibilityCustomAction] = { _ in [] }
@@ -438,7 +440,7 @@ public final class ZeroKitIOSCanvasView: UIView, UIGestureRecognizerDelegate {
     public override var accessibilityElements: [Any]? {
         get {
             refreshAccessibility()
-            return orderedAXElements
+            return accessibleViews + orderedAXElements
         }
         set {}
     }

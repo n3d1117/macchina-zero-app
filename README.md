@@ -16,6 +16,7 @@ Compared to the website, the app adds:
 - Tap anywhere on a comment to collapse it
 - Long-press a post, comment or link to copy, share or open it
 - Swipe back from anywhere on the screen
+- Search opens in place, over whatever you're reading, with the site's `site:` and `author:` filters
 - Swipe left or right to switch tabs, in the home feeds, communities and profiles
 - Tap the logo to jump back to the home page
 - Links to posts, comments, profiles and communities open right in the app

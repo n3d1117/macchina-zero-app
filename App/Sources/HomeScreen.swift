@@ -40,13 +40,15 @@ final class HomeScreen: CanvasPage {
     /// The row key and reaction whose label shows, like the site's hover tip.
     private var tip: (key: Int, n: Int)?
     private(set) var path: String
+    let search: Search?
     private let community: (name: String, mark: (rects: [CGRect], width: Int))?
     var banner: Banner?
     var subscribe: () -> Void = {}
     var subscribing = false
     private var spring = Spring()
     /// How far the opening details push the page below the banner.
-    private var push: CGFloat { community == nil ? 0 : (banner?.extra ?? 0) * max(0, spring.value) }
+    private var push: CGFloat { search.map(\.push) ?? details }
+    private var details: CGFloat { community == nil ? 0 : (banner?.extra ?? 0) * max(0, spring.value) }
     private let tabs: [String]
     private let selectedTab: Int?
     private let scrollView: UIScrollView
@@ -76,8 +78,9 @@ final class HomeScreen: CanvasPage {
     private let scale: Float
     var zoom: Zoom
 
-    init(path: String, atlas: GlyphAtlas, scale: CGFloat, zoom: Zoom, scrollView: UIScrollView) {
+    init(path: String, search: Search? = nil, atlas: GlyphAtlas, scale: CGFloat, zoom: Zoom, scrollView: UIScrollView) {
         self.path = path
+        self.search = search
         self.scrollView = scrollView
         self.atlas = atlas
         self.scale = Float(scale)
@@ -92,7 +95,7 @@ final class HomeScreen: CanvasPage {
         atlas.tracking[.semibold] = StoryRow.titleTracking
     }
 
-    private var toolbarHeight: CGFloat { Pen.toolbarHeight(community: community != nil, tabs: !isProfile) }
+    private var toolbarHeight: CGFloat { search?.height ?? Pen.toolbarHeight(community: community != nil, tabs: !isProfile) }
     private var isProfile: Bool { path.hasPrefix("/u/") }
     private var headerHeight: CGFloat { toolbarHeight + (profile?.height ?? 0) }
     private var show: String? { URLComponents(string: path)?.queryItems?.first { $0.name == "show" }?.value }
@@ -181,6 +184,14 @@ final class HomeScreen: CanvasPage {
         contentHeight = bottom
     }
 
+    /// Points the page at another search. Its rows stay until the answer comes.
+    func show(_ path: String) {
+        self.path = path
+        next = nil
+        message = nil
+        pagingFailed = false
+    }
+
     func append(_ page: [FeedRow], profile header: ProfileHeader?, band section: HomeCommunities?, next: String?) {
         if let section { incomingBand = section }
         if profile == nil, incomingProfile == nil { incomingProfile = header }
@@ -205,7 +216,8 @@ final class HomeScreen: CanvasPage {
         pagingFailed = false
     }
 
-    private var emptyMessage: String {
+    private var emptyMessage: String? {
+        if search != nil { return nil }
         if path.hasPrefix("/u/") { return show == "stories" ? "No stories yet." : show == "comments" ? "No comments yet." : "Nothing here yet." }
         if community != nil, show == "comments" { return "No comments yet." }
         return path == "/comments" ? "Nothing here yet." : "No stories yet."
@@ -289,7 +301,13 @@ final class HomeScreen: CanvasPage {
 
     var isEmpty: Bool { rows.isEmpty && band == nil && incoming.isEmpty && staging == nil }
 
-    func fail() {
+    func fail(clearing: Bool = false) {
+        if clearing {
+            generation += 1
+            (rows, incoming, staging, next, prepared, firstPageEnd) = ([], [], nil, nil, 0, 0)
+            (known, visited) = ([], [])
+            shifts.removeAll()
+        }
         pagingFailed = true
         if rows.isEmpty { message = "Tap to retry" }
     }
@@ -305,7 +323,8 @@ final class HomeScreen: CanvasPage {
         inset = safeArea.top
         let wasPreparing = !incoming.isEmpty || incomingProfile != nil || incomingBand != nil || staging != nil
         prepareRows()
-        let messageRoom: CGFloat = message == nil ? 0 : 160
+        let sliding = search?.step(dt, width: viewportPt.width, inset: safeArea.top, scrolled: scrollView.contentOffset.y, zoom: zoom) ?? false
+        let messageRoom: CGFloat = message != nil ? 160 : showsAnswer ? search?.messageHeight(viewportPt.width) ?? 0 : 0
         foldSpring.target = folded ? 0 : 1
         let springing = spring.step(dt), folding = foldSpring.step(dt)
         contentHeight = bottom + (next == nil || rows.isEmpty ? 0 : Self.pagerHeight)
@@ -320,7 +339,7 @@ final class HomeScreen: CanvasPage {
         }
         let remaining = size.height - viewportPt.height - scrollView.contentOffset.y
         if let next, !pagingFailed, incoming.isEmpty, staging == nil, incomingBand == nil, remaining < viewportPt.height * 4 { loadNext(next) }
-        return stepSelection(now) || springing || folding || wasPreparing || scrollView.isTracking || scrollView.isDecelerating
+        return stepSelection(now) || sliding || springing || folding || wasPreparing || scrollView.isTracking || scrollView.isDecelerating
     }
 
     // MARK: Selection
@@ -379,6 +398,7 @@ final class HomeScreen: CanvasPage {
     }
 
     func handleTap(id: String, pointPt: CGPoint) {
+        if let search, !search.isOpen || search.tap(id) { return }
         if Dropdown.tap(id, go: tab) { return }
         let parts = id.split(separator: ".")
         let shown = tip?.key ?? picking
@@ -479,18 +499,21 @@ final class HomeScreen: CanvasPage {
     }
 
     func buildScene(ctx: RenderContext, viewportPt: CGSize, safeArea: UIEdgeInsets, scale: Float, isLightMode: Bool, activeTouchPt: CGPoint?, pressedID: String?) {
-        draw(ctx, viewportPt, top: safeArea.top - scrollView.contentOffset.y, isLightMode: isLightMode, pressedID: pressedID)
-        let offset = scrollView.contentOffset.y, past = Float(min(1, max(0, (offset - toolbarHeight) / 30)))
+        let offset = search?.offset(scrollView.contentOffset.y) ?? scrollView.contentOffset.y
+        draw(ctx, viewportPt, top: safeArea.top - offset, isLightMode: isLightMode, pressedID: pressedID)
+        let past = Float(min(1, max(0, (offset - toolbarHeight) / 30)))
         Masthead.edge(ctx, safeArea: safeArea, offset: offset, tint: Theme.night + (ctx.clearColor - Theme.night) * past)
     }
 
     func draw(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?) {
-        let pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark, pressed: pressedID)
+        var pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark, pressed: pressedID)
         let width = viewportPt.width
         ctx.clearColor = pen.theme.paper
         if top > 0 { pen.fill(CGRect(x: 0, y: 0, width: width, height: top), Theme.night) }
-        if ctx.pagePt == nil {
-            if top + toolbarHeight + push > -pen.margin { pen.toolbar(width: width, y: top, selected: selectedTab.map(CGFloat.init), zoom: zoom, community: community, tabs: !isProfile, banner: bannerState) }
+        if let search, ctx.pagePt == nil {
+            pen = search.draw(pen, viewportPt, top: top, isLightMode: isLightMode, toolbar: zoom)
+        } else if ctx.pagePt == nil {
+            if top + toolbarHeight + push > -pen.margin { pen.toolbar(width: width, y: top, zoom: zoom, toolbar) }
             if let profile, top + headerHeight > -pen.margin { draw(profile, pen, width, top + toolbarHeight) }
         }
         let chromeTop = top, top = top + push
@@ -531,17 +554,21 @@ final class HomeScreen: CanvasPage {
             pen.hit(pagingFailed ? "retry" : "more", CGRect(x: 0, y: bottom + top, width: width, height: Self.pagerHeight),
                     label: pagingFailed ? "Retry loading more" : "Load more", radius: 0)
         }
+        if let search, showsAnswer { search.drawMessage(pen, width: width, y: top + headerHeight) }
         if let message {
             let rect = CGRect(x: 0, y: top + contentHeight, width: width, height: 160)
             pen.hit("retry", rect, role: pagingFailed ? .button : .staticText, label: message, isInteractive: pagingFailed)
             let size = zoom.bar(15), w = atlas.measureWidth(text: message, role: .monoMedium, sizePt: size)
             pen.text(message, x: (width - w) / 2, middle: rect.midY, .monoMedium, size, pen.theme.muted)
         }
-        if ctx.pagePt == nil, !isProfile {
-            pen.dropdowns(width: width, tabs: chromeTop + 40 + (community == nil ? 0 : Banner.closed) + push, height: viewportPt.height, zoom: zoom, path: path)
+        if ctx.pagePt == nil, !isProfile, search?.isOpen != false {
+            pen.dropdowns(width: width, tabs: chromeTop + 40 + (community == nil ? 0 : Banner.closed) + details, height: viewportPt.height, zoom: zoom, path: path)
         }
     }
 
+    private var showsAnswer: Bool { search != nil && message == nil && rows.isEmpty && incoming.isEmpty && staging == nil }
+
+    var toolbar: Toolbar { Toolbar(selected: selectedTab.map(CGFloat.init), community: community, banner: bannerState, showsTabs: !isProfile) }
     var chromeHeight: CGFloat { toolbarHeight + push }
     var chromeReach: CGFloat { max(headerHeight, toolbarHeight + 30) + push }
     var chromeBottom: CGFloat { headerHeight + push }
@@ -561,7 +588,11 @@ final class HomeScreen: CanvasPage {
 
     func chrome(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?, tab: CGFloat) {
         let pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark, pressed: pressedID), width = viewportPt.width
-        if top + toolbarHeight + push > -pen.margin { pen.toolbar(width: width, y: top, selected: selectedTab == nil ? nil : tab, zoom: zoom, community: community, tabs: !isProfile, banner: bannerState) }
+        if top + toolbarHeight + push > -pen.margin {
+            var state = toolbar
+            if selectedTab != nil { state.selected = tab }
+            pen.toolbar(width: width, y: top, zoom: zoom, state)
+        }
         if let profile, top + headerHeight > -pen.margin { draw(profile, pen, width, top + toolbarHeight, tab: tab) }
     }
 
@@ -734,6 +765,14 @@ struct Pen {
     }
 }
 
+/// What a page's toolbar shows. Pushed pages keep only the top row.
+struct Toolbar {
+    var selected: CGFloat?
+    var community: (name: String, mark: (rects: [CGRect], width: Int))?
+    var banner: Pen.BannerState?
+    var showsTabs = true
+}
+
 extension Pen {
     private func account(_ account: Account, width: CGFloat, y: CGFloat) {
         let balance = String(account.balance), middle = y + 19.5
@@ -769,19 +808,28 @@ extension Pen {
         var busy: Bool
     }
 
-    /// Pushed pages pass `tabs: false` and keep only the top row.
-    func toolbar(width: CGFloat, y: CGFloat, selected: CGFloat?, zoom: Zoom, community: (name: String, mark: (rects: [CGRect], width: Int))? = nil, tabs showsTabs: Bool = true,
-                 banner state: BannerState? = nil) {
-        let pen = self, atlas = ctx.atlas
-        let grown = community == nil ? 0 : (state?.layout?.extra ?? 0) * max(0, state?.open ?? 0)
-        pen.fill(CGRect(x: 0, y: y, width: width, height: Pen.toolbarHeight(community: community != nil, tabs: showsTabs) + grown), Theme.night)
+    /// While search is open, `searching` fades the page's own parts out: the banner folds away and Cancel takes over from search and Submit.
+    func toolbar(width: CGFloat, y: CGFloat, zoom: Zoom, _ state: Toolbar, searching: CGFloat? = nil, highlights: Bool = true) {
+        let pen = self, atlas = ctx.atlas, rest = 1 - (searching ?? 0)
+        let banner = state.community == nil ? 0 : Banner.closed + (state.banner?.layout?.extra ?? 0) * max(0, state.banner?.open ?? 0)
+        pen.fill(CGRect(x: 0, y: y, width: width, height: Pen.toolbarHeight(community: false, tabs: state.showsTabs) + banner * rest), Theme.night)
         pen.fill(CGRect(x: 0, y: y + 39, width: width, height: 1), Theme.nightLine)
 
-        pen.icon(.search, 18, at: CGPoint(x: 27, y: y + 19.5), Theme.nightText)
-        pen.fill(CGRect(x: 58, y: y + 9, width: 84.2, height: 25), Theme.sunShadow)
-        pen.fill(CGRect(x: 56, y: y + 7, width: 84.2, height: 25), Theme.sun)
-        pen.icon(.plus, 16, at: CGPoint(x: 69, y: y + 19.5), Theme.night)
-        pen.text("Submit", x: 84, middle: y + 19.5, .monoMedium, 13, Theme.night)
+        var idle = pen, cancel = pen
+        idle.alpha *= Float(max(0, 2 * rest - 1))
+        cancel.alpha *= Float(max(0, 1 - 2 * rest))
+        if searching != nil {
+            cancel.icon(.close, 16, at: CGPoint(x: 27, y: y + 19.5), Theme.sun)
+            cancel.text("Cancel", x: 43, middle: y + 19.5, .monoMedium, 13, Theme.sun)
+            pen.hit("search", CGRect(x: 6, y: y, width: 98, height: 39), label: "Cancel search", highlights: highlights, radius: 0, tint: Theme.nightText)
+        } else {
+            pen.hit("search", CGRect(x: 6, y: y, width: 42, height: 39), label: "Search stories", radius: 0, tint: Theme.nightText)
+        }
+        idle.icon(.search, 18, at: CGPoint(x: 27, y: y + 19.5), Theme.nightText)
+        idle.fill(CGRect(x: 58, y: y + 9, width: 84.2, height: 25), Theme.sunShadow)
+        idle.fill(CGRect(x: 56, y: y + 7, width: 84.2, height: 25), Theme.sun)
+        idle.icon(.plus, 16, at: CGPoint(x: 69, y: y + 19.5), Theme.night)
+        idle.text("Submit", x: 84, middle: y + 19.5, .monoMedium, 13, Theme.night)
         switch Session.shared.state {
         case .guest:
             let login = atlas.measureWidth(text: "Log in", role: .monoMedium, sizePt: 13)
@@ -792,19 +840,26 @@ extension Pen {
         }
 
         var tabs = y + 40
-        if let community {
-            tabs += pen.banner(community, state?.layout, open: state?.open ?? 0, subscription: state?.subscription ?? .guest, busy: state?.busy ?? false, width: width, y: tabs)
+        if let community = state.community {
+            let shown = banner * rest
+            var pen = pen
+            if searching != nil { pen.clip = CGRect(x: 0, y: tabs, width: width, height: shown) }
+            if shown > 0 {
+                _ = pen.banner(community, state.banner?.layout, open: state.banner?.open ?? 0, subscription: state.banner?.subscription ?? .guest, busy: state.banner?.busy ?? false,
+                               width: width, y: tabs + shown - banner)
+            }
+            tabs += shown
         }
-        guard showsTabs else { return }
+        guard state.showsTabs else { return }
 
         let menu = !Dropdown.followed.isEmpty, row = Pen.tabRow(width: width, zoom: zoom, atlas: atlas, menu: menu), size = row.size, gap = row.gap
         var lines: [CGRect] = []
         for (i, tab) in Pen.tabTitles.enumerated() {
-            let x = row.x[i], w = row.width[i], lit = Float(max(0, 1 - abs((selected ?? -9) - CGFloat(i))))
+            let x = row.x[i], w = row.width[i], lit = Float(max(0, 1 - abs((state.selected ?? -9) - CGFloat(i))) * rest)
             let isOpen = menu && i == 3 && Dropdown.open == .communities
-            if community != nil, i == 3 { pen.fill(CGRect(x: x - gap / 2, y: tabs + 12.5, width: 1, height: 14), Theme.tabDivider) }
+            if state.community != nil, rest > 0, i == 3 { pen.fill(CGRect(x: x - gap / 2, y: tabs + 12.5, width: 1, height: 14), Theme.night + (Theme.tabDivider - Theme.night) * Float(rest)) }
             pen.text(tab, x: x, middle: tabs + 19.5, .monoMedium, size, isOpen ? Color(0xffffff) : Theme.nightText + (Theme.sun - Theme.nightText) * lit)
-            let rect = CGRect(x: x - gap / 2, y: tabs, width: w + gap, height: 39), isSelected = selected.map { Int($0.rounded()) } == i
+            let rect = CGRect(x: x - gap / 2, y: tabs, width: w + gap, height: 39), isSelected = searching == nil && state.selected.map { Int($0.rounded()) } == i
             if menu, i == 3 {
                 let chevron = 16 * size / 13
                 pen.icon(isOpen ? .chevronUp : .chevron, chevron, at: CGPoint(x: x + w - chevron / 2 + 3 * size / 13, y: tabs + 19.5), Dropdown.chevron)
@@ -814,7 +869,11 @@ extension Pen {
             }
             lines.append(CGRect(x: x, y: tabs + 36, width: w, height: 3))
         }
-        if let line = Pen.slide(lines, to: selected) { pen.fill(line, Theme.sun) }
+        if let line = Pen.slide(lines, to: state.selected), rest > 0 {
+            var pen = pen
+            pen.alpha *= Float(rest)
+            pen.fill(line, Theme.sun)
+        }
 
         let mode = Appearance.current, isOpen = Dropdown.open == .theme, light = theme.paper == Theme.light.paper
         pen.icon(light ? .sun : .moon, 18, at: CGPoint(x: width - 22, y: tabs + 19.5), isOpen ? Theme.sun : Theme.nightText)

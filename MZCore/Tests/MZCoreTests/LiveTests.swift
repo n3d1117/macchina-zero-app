@@ -102,6 +102,23 @@ struct LiveTests {
         #expect(path.hasSuffix("comments") ? page.stories.isEmpty : page.stories.allSatisfy { $0.community == nil || $0.community == "ai" })
     }
 
+    @Test func search() async throws {
+        let site = try await client.feed(MZClient.search("SITE:www.github.com"))
+        #expect(site.stories.count >= 10 && site.stories.allSatisfy { $0.domain == "github.com" })
+        let more = try await client.feed(try #require(site.next))
+        #expect(more.stories.isEmpty == false && Set(more.stories.map(\.id)).isDisjoint(with: site.stories.map(\.id)))
+        let author = try await client.feed(MZClient.search("author:antirez"))
+        #expect(author.stories.isEmpty == false && author.stories.allSatisfy { $0.author.name == "antirez" })
+        #expect(try await client.feed(MZClient.search("redis")).stories.isEmpty == false)
+    }
+
+    @Test(arguments: ["zzzzqq", "a", "site:", "site:https://x.com/a", "author:no spaces", "c'è <b>"])
+    func searchAnswers(query: String) async throws {
+        let page = try await client.feed(MZClient.search(query))
+        #expect(page.items.isEmpty)
+        #expect(page.message?.isEmpty == false)
+    }
+
     private func unknownTags(in html: Data) -> Set<String> {
         let known: Set = ["a", "code", "pre", "span", "em", "strong", "q", "ul", "ol", "li", "h2", "h3", "hr"]
         let page = String(decoding: html, as: UTF8.self)

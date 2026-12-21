@@ -12,6 +12,7 @@ protocol CanvasPage: ZeroKitIOSPageController {
     func scrollCode(_ block: CodeBlock, to offset: CGFloat)
     func sliding()
     func chrome(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?, tab: CGFloat)
+    var toolbar: Toolbar { get }
     var chromeHeight: CGFloat { get }
     var chromeReach: CGFloat { get }
     var chromeBottom: CGFloat { get }
@@ -389,7 +390,33 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         Masthead.edge(ctx, safeArea: safeArea, offset: offset, tint: Theme.night + (ctx.clearColor - Theme.night) * past)
     }
 
-    func handleTap(id: String, pointPt: CGPoint) { page?.handleTap(id: id, pointPt: pointPt) }
+    func handleTap(id: String, pointPt: CGPoint) {
+        if id == "search" { toggleSearch() } else { page?.handleTap(id: id, pointPt: pointPt) }
+    }
+
+    /// Opens search in place: its page takes over without a push, and draws this one below until the bar has slid out.
+    func toggleSearch() {
+        guard let navigationController, navigationController.topViewController === self, navigationController.transitionCoordinator == nil,
+              presentedViewController == nil, !isSliding else { return }
+        Dropdown.open = nil
+        cancelOpening()
+        textHost.clear()
+        scrollView.setContentOffset(scrollView.contentOffset, animated: false)
+        let search = HomeViewController(search: Search(over: self))
+        navigationController.pushViewController(search, animated: false)
+        search.swapIn()
+    }
+
+    /// Draws right away after an unanimated swap, so no frame shows the page unfinished.
+    func swapIn() {
+        guard let navigationController else { return }
+        navigationController.view.layoutIfNeeded()
+        view.setNeedsLayout()
+        view.layoutIfNeeded()
+        canvas.renderNow()
+        (navigationController as? Navigation)?.masthead.update()
+        UIAccessibility.post(notification: .screenChanged, argument: nil)
+    }
 
     // MARK: Touch
 
@@ -415,7 +442,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         highlight?.cancel()
         isFlashing = true
         canvas.pressedID = id
-        page?.handleTap(id: id, pointPt: point)
+        handleTap(id: id, pointPt: point)
         canvas.requestRender()
         flash?.cancel()
         flash = Task {
@@ -503,6 +530,10 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
             case "comments" where path.count == 1 && query.isEmpty: self = .page("/comments")
             case "communities" where path.count == 1 && query.isEmpty: self = .page("/communities")
             case "following" where path.count == 1 && query.isEmpty: self = .page("/following")
+            case "search" where path.count == 1:
+                // Unlike URLComponents, the site's links write spaces as pluses.
+                let words = url.query(percentEncoded: true).flatMap { URLComponents(string: "?" + $0.replacing("+", with: "%20")) }?.queryItems?.first { $0.name == "q" }?.value
+                self = .page(words.map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }.flatMap { $0.isEmpty ? nil : MZClient.search($0) } ?? "/search")
             case "s":
                 guard let route = scoped("s", ["new", "comments"]) else { return nil }
                 self = route
@@ -585,7 +616,11 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     }
 
 
-    static func page(_ path: String) -> CanvasViewController { path == "/communities" ? CommunitiesViewController() : HomeViewController(path: path) }
+    static func page(_ path: String) -> CanvasViewController {
+        if path == "/communities" { return CommunitiesViewController() }
+        guard path.split(separator: "?").first == "/search" else { return HomeViewController(path: path) }
+        return HomeViewController(search: Search(query: URLComponents(string: path)?.queryItems?.first { $0.name == "q" }?.value))
+    }
 
     private func show(_ path: String) {
         guard let navigationController else { return }

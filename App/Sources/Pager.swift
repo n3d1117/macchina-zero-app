@@ -95,12 +95,7 @@ final class Tabs {
         var stack = navigationController.viewControllers
         stack[stack.count - 1] = page
         navigationController.setViewControllers(stack, animated: false)
-        navigationController.view.layoutIfNeeded()
-        page.view.setNeedsLayout()
-        page.view.layoutIfNeeded()
-        page.canvas.renderNow()
-        (navigationController as? Navigation)?.masthead.update()
-        UIAccessibility.post(notification: .screenChanged, argument: nil)
+        page.swapIn()
     }
 
     func left() {

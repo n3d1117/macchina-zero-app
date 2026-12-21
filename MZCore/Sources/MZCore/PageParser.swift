@@ -97,6 +97,13 @@ struct PageParser {
             s.pos = end + 10
         }
         if page.items.isEmpty, s.find("class=\"empty", from: s.pos) == nil { throw .missing("feed items", offset: s.pos) }
+        let feedback: StaticString = "<div class=\"empty search-feedback\" role=\"status\">"
+        if page.items.isEmpty, let start = s.find(feedback, from: s.pos) {
+            var p = s
+            p.pos = start
+            try p.require(feedback)
+            page.message = p.text(try p.take(until: "</div>"))
+        }
         (page.previous, page.next) = try pager()
         return page
     }

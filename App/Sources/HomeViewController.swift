@@ -3,9 +3,10 @@ import UIKit
 import ZeroKitIOS
 
 final class HomeViewController: CanvasViewController {
-    private lazy var screen = HomeScreen(path: path, atlas: canvas.renderContext.atlas, scale: traitCollection.displayScale, zoom: Zoom(traitCollection), scrollView: scrollView)
+    private lazy var screen = HomeScreen(path: path, search: search, atlas: canvas.renderContext.atlas, scale: traitCollection.displayScale, zoom: Zoom(traitCollection), scrollView: scrollView)
     private let client = MZClient()
-    private let path: String
+    private(set) var path: String
+    let search: Search?
     private var loading: Task<Void, Never>?
     private var refitting: Task<Void, Never>?
     private var hasAppeared = false
@@ -13,6 +14,13 @@ final class HomeViewController: CanvasViewController {
 
     init(path: String = "/") {
         self.path = path
+        search = nil
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    init(search: Search) {
+        path = search.query.map(MZClient.search) ?? "/search"
+        self.search = search
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -26,6 +34,7 @@ final class HomeViewController: CanvasViewController {
         case "/new": "New"
         case "/comments": "Comments"
         case "/following": "Following"
+        case _ where search != nil: search?.query.map { "Search: " + $0 } ?? "Search"
         default: path.split(separator: "?").first.map { $0.hasPrefix("/s/") ? "/" + $0.dropFirst(3) : String($0.dropFirst(3)) } ?? path
         }
     }
@@ -35,6 +44,7 @@ final class HomeViewController: CanvasViewController {
         page = screen
         title = name
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: HomeViewController, _) in self.refit() }
+        if let search { host(search) }
         screen.loadNext = { [weak self] path in self?.load(path) }
         screen.logIn = { [weak self] in self?.logIn() }
         screen.showAccount = { [weak self] in self?.showAccount() }
@@ -53,7 +63,7 @@ final class HomeViewController: CanvasViewController {
                 self?.canvas.requestRender()
             }
         }
-        screen.tab = { [weak self] path in self?.switchTab(path) }
+        screen.tab = { [weak self] path in self?.leave(for: path) }
         screen.subscribe = { [weak self] in
             guard let self, path.hasPrefix("/s/"), let name = path.split(separator: "?").first?.dropFirst(3).removingPercentEncoding else { return }
             toggleSubscription(name) { busy in
@@ -82,7 +92,85 @@ final class HomeViewController: CanvasViewController {
         super.viewIsAppearing(animated)
         guard !hasAppeared else { return }
         hasAppeared = true
-        load(path)
+        if search == nil || search?.query != nil { load(path) }
+        if let search, search.query == nil { Keyboard.show(for: search.field) }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        search?.field.resignFirstResponder()
+    }
+
+    // MARK: Search
+
+    private func host(_ search: Search) {
+        scrollView.addSubview(search.field)
+        scrollView.keyboardDismissMode = .onDrag
+        canvas.accessibleViews = [search.field]
+        search.submit = { [weak self] in self?.find($0) }
+        search.changed = { [weak self] in self?.canvas.requestRender() }
+        search.moved = { [weak self] in (self?.navigationController as? Navigation)?.masthead.update() }
+        search.cancel = { [weak self] in self?.toggleSearch() }
+    }
+
+    private func find(_ query: String) {
+        path = MZClient.search(query)
+        title = name
+        screen.show(path)
+        search?.isBusy = true
+        search?.answer = nil
+        scrollView.setContentOffset(.zero, animated: false)
+        canvas.requestRender()
+        loading?.cancel()
+        let asked = path
+        loading = Task {
+            do {
+                let fresh = try await fetch(asked)
+                guard !Task.isCancelled else { return }
+                screen.reload(fresh.rows, profile: nil, band: nil, next: fresh.next)
+                refit()
+                UIAccessibility.post(notification: .announcement, argument: search?.answer ?? "\(fresh.rows.count)\(fresh.next == nil ? "" : "+") stories")
+            } catch {
+                guard !Task.isCancelled else { return }
+                screen.fail(clearing: true)
+            }
+            search?.isBusy = false
+            loading = nil
+            canvas.requestRender()
+        }
+    }
+
+    override func toggleSearch() {
+        guard let search else { return super.toggleSearch() }
+        guard let navigationController, navigationController.topViewController === self, navigationController.transitionCoordinator == nil else { return }
+        Dropdown.open = nil
+        guard let base = search.base else {
+            navigationController.popViewController(animated: true)
+            return
+        }
+        scrollView.setContentOffset(scrollView.contentOffset, animated: false)
+        search.close { [weak self, weak base] in
+            guard let self, navigationController.topViewController === self, navigationController.transitionCoordinator == nil else { return }
+            loading?.cancel()
+            navigationController.popViewController(animated: false)
+            base?.swapIn()
+        }
+    }
+
+    /// A tab picked while searching belongs to the page below: search closes over it, or its sibling takes its place.
+    private func leave(for path: String) {
+        guard let base = search?.base, let navigationController, navigationController.topViewController === self else { return switchTab(path) }
+        if base.address == path { return toggleSearch() }
+        guard let tabs = base.tabs, let i = tabs.paths.firstIndex(of: path), let page = tabs.page(i, from: base) else { return switchTab(path) }
+        base.align(page)
+        navigationController.setViewControllers(navigationController.viewControllers.dropLast(2) + [page], animated: false)
+        page.swapIn()
+    }
+
+    override func accessibilityPerformEscape() -> Bool {
+        guard search != nil else { return super.accessibilityPerformEscape() }
+        toggleSearch()
+        return true
     }
 
     override func begin(from page: CanvasViewController) {
@@ -94,6 +182,7 @@ final class HomeViewController: CanvasViewController {
 
     private func refit() {
         screen.zoom = Zoom(traitCollection)
+        if search != nil { canvas.requestRender() }
         if let banner = screen.banner, banner.zoom != screen.zoom {
             let zoom = screen.zoom
             Task {
@@ -149,20 +238,26 @@ final class HomeViewController: CanvasViewController {
                 if next == "/" { Task { @MainActor in (self?.navigationController as? Navigation)?.masthead.refresh(html) } }
             }
             profile = nil
+            if let search, next == self.path { search.answer = page.message }
         }
         let fresh = await HomeScreen.layout(page.items, profile: profile, stories: next == "/" ? page.communityStories : [], path: path, width: width, scale: scale, zoom: screen.zoom)
         return (fresh.rows, fresh.profile, page.next, await HomeScreen.banner(page.info, width: width, zoom: screen.zoom), fresh.band)
     }
 
     override func refresh() async -> Bool {
+        if search != nil, search?.query == nil { return true }
         loading?.cancel()
         loading = nil
         isRefreshing = true
         defer { isRefreshing = false }
-        guard let fresh = try? await fetch(path) else {
+        let asked = path
+        guard let fresh = try? await fetch(asked) else {
+            search?.isBusy = false
             if screen.isEmpty { screen.fail() }
             return false
         }
+        guard asked == path else { return true }
+        search?.isBusy = false
         screen.reload(fresh.rows, profile: fresh.profile, band: fresh.band, next: fresh.next)
         screen.banner = fresh.banner ?? screen.banner
         if let header = fresh.profile, let tabs {

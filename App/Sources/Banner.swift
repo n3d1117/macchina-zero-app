@@ -128,7 +128,8 @@ extension Pen {
 
         guard let banner else { return height }
         var pen = self
-        pen.clip = CGRect(x: 0, y: y, width: width, height: height - 1)
+        let frame = CGRect(x: 0, y: y, width: width, height: height - 1)
+        pen.clip = clip.map(frame.intersection) ?? frame
         let middle = y + 41 + 12, isOpen = open > 0.02, tag = ctx.atlas.measureWidth(text: "[info]", role: .monoMedium, sizePt: 12)
         let span = isOpen ? banner.openSpan : banner.span, x = 14 + (span > 0 ? span + 6 : 0)
         for (n, line) in (isOpen ? banner.lines : [banner.summary]).enumerated() where !line.isEmpty {

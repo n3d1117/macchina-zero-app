@@ -117,6 +117,8 @@ public struct FeedPage: Sendable, Hashable {
     public var next: String?
     public var info: CommunityInfo?
     public var communityStories: [CommunityStory] = []
+    /// What the site says when a search is refused or matches nothing.
+    public var message: String?
 }
 
 public struct CommunityStory: Sendable, Hashable, Identifiable {

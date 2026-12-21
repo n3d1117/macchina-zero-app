@@ -430,7 +430,7 @@ final class ThreadScreen: CanvasPage {
         let width = viewportPt.width
         ctx.clearColor = pen.theme.paper
         if ctx.pagePt == nil {
-            if top + head + push > -pen.margin { pen.toolbar(width: width, y: top, selected: nil, zoom: zoom, community: community, tabs: false, banner: bannerState) }
+            if top + head + push > -pen.margin { pen.toolbar(width: width, y: top, zoom: zoom, toolbar) }
         }
         let top = top + push
         if ctx.pagePt == nil { drawLead(pen, width, top + head, tab: newest ? 1 : 0) }
@@ -478,12 +478,13 @@ final class ThreadScreen: CanvasPage {
         }
     }
 
+    var toolbar: Toolbar { Toolbar(community: community, banner: bannerState, showsTabs: false) }
     var chromeHeight: CGFloat { head + push }
     var chromeReach: CGFloat { commentsTop + push }
 
     func chrome(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?, tab: CGFloat) {
         let pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark, pressed: pressedID)
-        if top + head + push > -pen.margin { pen.toolbar(width: viewportPt.width, y: top, selected: nil, zoom: zoom, community: community, tabs: false, banner: bannerState) }
+        if top + head + push > -pen.margin { pen.toolbar(width: viewportPt.width, y: top, zoom: zoom, toolbar) }
         drawLead(pen, viewportPt.width, top + head + push, tab: tab)
     }
 

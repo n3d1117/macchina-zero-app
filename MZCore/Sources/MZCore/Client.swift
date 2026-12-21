@@ -23,7 +23,8 @@ public struct MZClient: Sendable {
     }
 
     public func feed(_ path: String = "/", html: @Sendable (Data) -> Void = { _ in }) async throws -> FeedPage {
-        let data = try await load(path)
+        // The site explains a search it can't run on a 400 page.
+        let data = try await load(path, or: path.hasPrefix("/search?") ? 400 : nil)
         html(data)
         return try MZParser.feed(data)
     }
@@ -60,9 +61,14 @@ public struct MZClient: Sendable {
         return request
     }
 
-    public func load(_ path: String) async throws -> Data {
+    /// The path of a search for a title word, `site:domain` or `author:name`.
+    public static func search(_ query: String) -> String {
+        "/search?q=" + (query.addingPercentEncoding(withAllowedCharacters: CharacterSet(charactersIn: "a"..."z").union(CharacterSet(charactersIn: "A"..."Z")).union(CharacterSet(charactersIn: "0123456789-_.~"))) ?? "")
+    }
+
+    public func load(_ path: String, or other: Int? = nil) async throws -> Data {
         let (data, response) = try await session.data(for: try request(path))
-        if let status = (response as? HTTPURLResponse)?.statusCode, status != 200 { throw ClientError.status(status) }
+        if let status = (response as? HTTPURLResponse)?.statusCode, status != 200, status != other { throw ClientError.status(status) }
         return data
     }
 

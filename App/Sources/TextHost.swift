@@ -52,7 +52,7 @@ final class TextHost: UIView, UITextInput {
         nonisolated override var hash: Int { range.hashValue }
     }
 
-    private final class Highlight: UITextSelectionRect {
+    final class Highlight: UITextSelectionRect {
         private let frame: CGRect, isFirst, isLast: Bool
         init(_ frame: CGRect, isFirst: Bool, isLast: Bool) {
             self.frame = frame

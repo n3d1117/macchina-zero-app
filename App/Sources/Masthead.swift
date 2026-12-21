@@ -162,10 +162,13 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
 
     private func settled(_ page: UIViewController) -> State { settled(page, depth: depth(page)) }
 
-    private func depth(_ page: UIViewController) -> CGFloat { page === navigation.viewControllers.first ? 0 : 1 }
+    private func depth(_ page: UIViewController) -> CGFloat { page === navigation.viewControllers.first ? 0 : (page as? HomeViewController)?.search?.base.map(depth) ?? 1 }
 
     private func settled(_ page: UIViewController, depth: CGFloat) -> State {
-        State(collapse: (page as? CanvasViewController).map { Self.collapse($0.scrollView.contentOffset.y) } ?? 0, depth: depth)
+        State(collapse: (page as? CanvasViewController).map { page in
+            let offset = page.scrollView.contentOffset.y
+            return Self.collapse((page as? HomeViewController)?.search?.offset(offset) ?? offset)
+        } ?? 0, depth: depth)
     }
 
     private func place() {
