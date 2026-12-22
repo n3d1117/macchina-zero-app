@@ -25,6 +25,9 @@ public struct Story: Sendable, Hashable, Identifiable {
     public var isPinned: Bool
     public var isEdited: Bool
     public var ballot = Ballot()
+    public var isSaved = false
+    public var canEdit = false
+    public var canDelete = false
 }
 
 /// The viewer's side of a score, as the site's arrows show it.
@@ -48,6 +51,7 @@ public struct Ballot: Sendable, Hashable {
 public enum VoteAction: Sendable, Hashable {
     case up, down(cost: Int), undo
     case react(ReactionKind)
+    case save
 }
 
 public struct VoteResult: Sendable, Hashable {
@@ -59,8 +63,10 @@ public struct VoteResult: Sendable, Hashable {
     public var reactions: [Reaction]?
     public var mine: ReactionKind?
     public var canReact = false
+    /// Nil when the answer says nothing about the bookmark.
+    public var isSaved: Bool?
 
-    public init(result: String, balance: Int, paid: Int, score: Int, ballot: Ballot, reactions: [Reaction]? = nil, mine: ReactionKind? = nil, canReact: Bool = false) {
+    public init(result: String, balance: Int, paid: Int, score: Int, ballot: Ballot, reactions: [Reaction]? = nil, mine: ReactionKind? = nil, canReact: Bool = false, isSaved: Bool? = nil) {
         self.result = result
         self.balance = balance
         self.paid = paid
@@ -69,6 +75,7 @@ public struct VoteResult: Sendable, Hashable {
         self.reactions = reactions
         self.mine = mine
         self.canReact = canReact
+        self.isSaved = isSaved
     }
 }
 
@@ -104,11 +111,32 @@ public struct Comment: Sendable, Hashable, Identifiable {
     public var ballot = Ballot()
     public var mine: ReactionKind?
     public var canReact = false
+    public var isSaved = false
+    public var isOwn = false
+    public var isUnread = false
+    public var canEdit = false
+    public var canDelete = false
+    public var canReply = false
+    /// The discussion a reply posts to. Nil for guests.
+    public var root: Int?
+    /// The story a listed comment belongs to.
+    public var storyID: Int?
+    /// The inbox's link to the replies it leaves out, after the last one it shows.
+    public var more: String?
+}
+
+/// A post the member follows, on the inbox's manage page.
+public struct Subscription: Sendable, Hashable, Identifiable {
+    public var id: Int
+    public var title: String
+    /// Where the title leads. Nil for a story that is gone.
+    public var target: Int?
 }
 
 public enum FeedItem: Sendable, Hashable {
     case story(Story)
     case comment(Comment)
+    case subscription(Subscription)
 }
 
 public struct FeedPage: Sendable, Hashable {
@@ -149,8 +177,39 @@ public struct ThreadHeader: Sendable, Hashable {
     public var markdown: String
     public var commentCount: Int
     public var isClosed: Bool
+    /// Nil when the viewer can't subscribe: guests, the author, or a closed discussion.
+    public var isSubscribed: Bool?
+    /// Whether the member has earned all they can today.
+    public var isLimited = false
+    public var duplicate: Duplicate?
     /// The community banner's details, for a story in a community.
     public var info: CommunityInfo?
+}
+
+/// A submission the site answered with this existing discussion.
+public struct Duplicate: Sendable, Hashable {
+    public var suggestsUpvote: Bool
+    public var title: String
+    public var url: String
+    public var text: String
+    public var isAnonymous: Bool
+    public var price: Int
+    /// What the site needs back to publish a separate story. Nil when it can't be.
+    public var confirmation: String?
+    public var reviewed: String
+}
+
+/// What `/edit` or `/delete` offers for a post.
+public struct EditForm: Sendable, Hashable {
+    public var id: Int
+    public var version: Int
+    public var isStory: Bool
+    public var title: String
+    public var url: String?
+    public var text: String
+    /// The story price already paid, which longer edits only top up.
+    public var paid: Int
+    public var isPinned: Bool
 }
 
 public struct ThreadPage: Sendable, Hashable {
@@ -206,6 +265,7 @@ public struct Account: Sendable, Hashable {
     public var csrf: String
     /// The communities in the header menu, in the site's order.
     public var followed: [String]
+    public var unread = 0
 }
 
 public enum Viewer: Sendable, Hashable {

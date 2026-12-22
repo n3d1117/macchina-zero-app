@@ -78,7 +78,7 @@ public struct MZClient: Sendable {
         return (data, response)
     }
 
-    private func send(_ path: String, _ form: [(String, String)], headers: [String: String] = [:], session token: String? = nil) async throws -> (Data, HTTPURLResponse) {
+    private func send(_ path: String, _ form: [(String, String)], headers: [String: String] = [:], session token: String? = nil, delegate: (any URLSessionTaskDelegate)? = nil) async throws -> (Data, HTTPURLResponse) {
         var request = try request(path), body = URLComponents()
         body.queryItems = form.map { URLQueryItem(name: $0.0, value: $0.1) }
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
@@ -87,7 +87,7 @@ public struct MZClient: Sendable {
         request.setValue("application/x-www-form-urlencoded", forHTTPHeaderField: "Content-Type")
         request.setValue(base.absoluteString, forHTTPHeaderField: "Origin")
         if let token { request.setValue("\(Self.sessionCookie)=\(token)", forHTTPHeaderField: "Cookie") }
-        let (data, response) = try await session.data(for: request)
+        let (data, response) = try await session.data(for: request, delegate: delegate)
         guard let response = response as? HTTPURLResponse else { throw ClientError.status(0) }
         return (data, response)
     }
@@ -100,6 +100,7 @@ public struct MZClient: Sendable {
         case .down(let cost): form += [("action", "down"), ("cost", String(cost))]
         case .undo: form.append(("action", "undo"))
         case .react(let kind): form.append(("action", kind.rawValue))
+        case .save: form.append(("action", "save"))
         }
         let (data, response) = try await send("/vote", form, headers: ["X-Fragment": "vote"])
         switch response.statusCode {
@@ -119,6 +120,122 @@ public struct MZClient: Sendable {
             throw ClientError.status(response.statusCode)
         }
         return data
+    }
+
+    // MARK: Posting
+
+    /// Posts a comment and returns its id. The site redirects to it.
+    public func comment(_ text: String, root: Int, parent: Int, anonymous: Bool, csrf: String) async throws -> Int {
+        let form = [("csrf", csrf), ("root", String(root)), ("parent", String(parent)), ("text", text), ("byline", anonymous ? "anonymous" : "named")]
+        let landing = try await write("/comment", form)
+        guard let id = landing.fragment().flatMap({ $0.hasPrefix("c") ? Int($0.dropFirst()) : nil }) else { throw ParseError.missing("comment id", offset: 0) }
+        return id
+    }
+
+    public func editForm(_ id: Int) async throws -> EditForm {
+        let (data, response) = try await session.data(for: try request("/edit?id=\(id)"))
+        try Self.check(data, response)
+        return try MZParser.editForm(data)
+    }
+
+    /// The version a deletion must name, from the site's confirmation page.
+    public func deleteVersion(_ id: Int) async throws -> Int {
+        let (data, response) = try await session.data(for: try request("/delete?id=\(id)"))
+        try Self.check(data, response)
+        return try MZParser.version(data)
+    }
+
+    /// Saves a comment and returns its new version.
+    public func edit(_ id: Int, version: Int, text: String, csrf: String) async throws -> Int {
+        let landing = try await write("/edit", [("csrf", csrf), ("id", String(id)), ("version", String(version)), ("text", text)])
+        let saved = URLComponents(url: landing, resolvingAgainstBaseURL: true)?.queryItems?.first { $0.name == "saved" }?.value
+        return saved.flatMap { Int($0) } ?? version + 1
+    }
+
+    public func editStory(_ id: Int, version: Int, title: String, text: String, price: Int, csrf: String) async throws {
+        _ = try await story("/edit", [("csrf", csrf), ("id", String(id)), ("version", String(version)), ("title", title), ("text", text), ("price", String(price))])
+    }
+
+    public func delete(_ id: Int, version: Int, csrf: String) async throws {
+        _ = try await write("/delete", [("csrf", csrf), ("id", String(id)), ("version", String(version)), ("confirm", "yes")])
+    }
+
+    public struct Submission: Sendable, Hashable {
+        public var community: String
+        public var title: String
+        public var url: String
+        public var text: String
+        public init(community: String, title: String, url: String, text: String) {
+            (self.community, self.title, self.url, self.text) = (community, title, url, text)
+        }
+    }
+
+    public enum Publishing: Sendable, Hashable {
+        case post(price: Int, anonymous: Bool)
+        /// Only looks for a discussion of the link, for free.
+        case find
+        /// Publishes next to an existing discussion the member has read.
+        case separate(price: Int, anonymous: Bool, confirmation: String, reviewed: String)
+    }
+
+    public enum Published: Sendable, Hashable { case story(Int), existing(Int) }
+
+    public func submit(_ draft: Submission, _ publishing: Publishing, csrf: String) async throws -> Published {
+        var form = [("csrf", csrf), ("sub", draft.community), ("title", draft.title), ("url", draft.url), ("text", draft.text)]
+        switch publishing {
+        case .post(let price, let anonymous): form += [("price", String(price)), ("byline", anonymous ? "anonymous" : "named")]
+        case .find: form.append(("lookup", "find"))
+        case .separate(let price, let anonymous, let confirmation, let reviewed):
+            form += [("price", String(price)), ("byline", anonymous ? "anonymous" : "named"), ("separate", confirmation), ("reviewed", reviewed), ("confirm", "separate")]
+        }
+        let (id, status) = try await story("/submit", form)
+        return status == 200 ? .existing(id) : .story(id)
+    }
+
+    /// The site's script gets a status and a Location instead of a redirect, and errors in plain text.
+    private func story(_ path: String, _ form: [(String, String)]) async throws -> (id: Int, status: Int) {
+        let (data, response) = try await send(path, form, headers: ["X-Fragment": "story"])
+        guard 200..<300 ~= response.statusCode else {
+            if 400..<500 ~= response.statusCode, response.mimeType == "text/plain" { throw ClientError.refused(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) }
+            try Self.check(data, response)
+            throw ClientError.status(response.statusCode)
+        }
+        guard let parts = response.value(forHTTPHeaderField: "Location")?.split(separator: "/"), parts.count > 1, parts[0] == "item", let id = Int(parts[1]) else {
+            throw ParseError.missing("Location", offset: 0)
+        }
+        return (id, response.statusCode)
+    }
+
+    /// Acknowledges replies and returns how many are left. With no ids it only asks.
+    public func markRead(_ ids: [Int], csrf: String) async throws -> Int {
+        let (data, response) = try await send("/replies/read", [("csrf", csrf)] + ids.prefix(100).map { ("id", String($0)) })
+        guard response.statusCode == 200, let count = Int(String(decoding: data, as: UTF8.self)), count >= 0 else { throw ClientError.status(response.statusCode) }
+        return count
+    }
+
+    public func subscribe(story id: Int, _ follow: Bool, csrf: String) async throws {
+        _ = try await write("/story/subscribe", [("csrf", csrf), ("id", String(id)), ("action", follow ? "subscribe" : "unsubscribe"), ("next", "/item/\(id)")])
+    }
+
+    private static func check(_ data: Data, _ response: URLResponse) throws {
+        guard let status = (response as? HTTPURLResponse)?.statusCode, status != 200 else { return }
+        if let notice = MZParser.notice(data) { throw ClientError.refused(notice) }
+        throw ClientError.status(status)
+    }
+
+    /// A form whose answer is a redirect. Stops there, as the landing page is not needed.
+    private func write(_ path: String, _ form: [(String, String)]) async throws -> URL {
+        let (data, response) = try await send(path, form, delegate: Landing())
+        guard 300..<400 ~= response.statusCode, let location = response.value(forHTTPHeaderField: "Location"), let url = URL(string: location, relativeTo: base) else {
+            // The site also answers 200 when a form needs another look.
+            if let notice = MZParser.notice(data) { throw ClientError.refused(notice) }
+            throw ClientError.status(response.statusCode)
+        }
+        return url.absoluteURL
+    }
+
+    private final class Landing: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse, newRequest request: URLRequest) async -> URLRequest? { nil }
     }
 
     /// Takes the cookie itself, so the app can forget it before the server answers.

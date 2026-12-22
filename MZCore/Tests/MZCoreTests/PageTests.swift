@@ -158,11 +158,12 @@ struct CommunityInfoTests {
 struct MemberTests {
     @Test func viewer() throws {
         #expect(try MZParser.viewer(tools(#"<a class="login" href="/login">Log in</a>"#)) == .guest)
-        let html = tools(#"<a id="inbox" href="/replies" data-csrf="t0-k_n"></a><a class="login" href="/account">"# + avatar
+        let html = tools(#"<a id="inbox" href="/replies" data-csrf="t0-k_n" class="unread" title="3 unread replies"></a><a class="login" href="/account">"# + avatar
             + #" <span>remo</span> <b class="balance"><span data-balance>42</span></b></a></div><form hidden id="visit" data-limit="100" data-held="8">"#)
         guard case .member(let account) = try MZParser.viewer(html) else { Issue.record("not a member"); return }
         #expect((account.name, account.balance, account.held, account.csrf) == ("remo", 42, 8, "t0-k_n"))
         #expect(account.avatar != nil)
+        #expect(account.unread == 3)
         #expect(account.followed.isEmpty)
         let menu = #"<details class="community-menu"><summary>Communities</summary><div class="destinations"><a href="/">x</a><div class="subscriptions" role="group">"#
             + #"<a href="/s/ai" aria-current="true">/ai</a><a href="/s/music">/music</a></div><a href="/communities">all</a></div></details>"#
@@ -321,4 +322,61 @@ struct SearchTests {
 
     @Test(arguments: [("redis", "redis"), ("site:github.com", "site%3Agithub.com"), ("c++ & più", "c%2B%2B%20%26%20pi%C3%B9"), ("a=b#c?d", "a%3Db%23c%3Fd")])
     func path(query: String, encoded: String) { #expect(MZClient.search(query) == "/search?q=" + encoded) }
+}
+
+struct PostingTests {
+    private let own = #"<article class="comment" id="c1" data-own><a class="source" href="/item/7/x">T</a><div class="comment-row"><div class="score "><b>1</b></div><div class="meta">"#
+        + byline("uno") + ##"<span class="comment-links"><a class="comment-time" href="#c1" title="19 Dec 2026, 17:49 UTC">1h ago</a><a href="/edit?id=1">Edit</a><a href="/delete?id=1">Delete</a></span></div>"##
+        + #"<div class="body">a</div></div><div class="comment-controls"><div class="reactions"></div><div class="actions"><button class="bookmark marked" name="action" value="save"></button></div>"#
+        + #"<details class="composer"><form><input type="hidden" name="root" value="7"><input type="hidden" name="parent" value="1"></form></details></div>"#
+
+    private func inbox(_ body: String) throws -> FeedPage { try MZParser.feed(Array((#"<main id="main">"# + body).utf8)) }
+
+    @Test func inboxKeepsBranches() throws {
+        let unread = comment(2, "b").replacing(#"class="body""#, with: #"class="body" data-unread="2""#)
+        let page = try inbox(own + #"<div class="branch">"# + unread + comment(3, "c") + ##"<a class="more-replies" href="/item/7#c1">View all 5 replies in context →</a></div></article>"## + comment(4, "d"))
+        #expect(page.comments.map(\.id) == [1, 2, 3, 4])
+        #expect(page.comments.map(\.depth) == [0, 1, 1, 0])
+        #expect(page.comments.map(\.parentID) == [nil, 1, 1, nil])
+        #expect(page.comments.map(\.isUnread) == [false, true, false, false])
+        #expect(page.comments.map(\.more) == [nil, nil, "View all 5 replies in context →", nil])
+        let mine = page.comments[0]
+        #expect(mine.isOwn && mine.isSaved && mine.canEdit && mine.canDelete && mine.canReply)
+        #expect(mine.root == 7)
+        #expect(page.comments.map(\.storyID) == [7, 7, 7, nil])
+        #expect(!page.comments[1].isOwn && !page.comments[1].isSaved && !page.comments[1].canReply)
+    }
+
+    @Test func subscriptions() throws {
+        func row(_ id: Int, _ title: String) -> String { #"<form class="subscription-row"><input type="hidden" name="id" value="\#(id)">\#(title)<button>Unsubscribe</button></form>"# }
+        let page = try inbox(row(1, #"<a href="/item/1/x">A &amp; B</a>"#) + row(2, #"<span>Story #2 was merged. <a href="/item/9">Open the new discussion</a> to follow it.</span>"#) + row(3, "<span>Unavailable story #3</span>"))
+        let list = page.items.compactMap { if case .subscription(let s) = $0 { s } else { nil } }
+        #expect(list.map(\.id) == [1, 2, 3])
+        #expect(list.map(\.target) == [1, 9, nil])
+        #expect(list[0].title == "A & B")
+    }
+
+    @Test func subscribedThread() throws {
+        func header(_ form: String) throws -> ThreadHeader { try MZParser.thread(Array(thread.replacing(#"<section class="comments">"#, with: form + #"<section class="comments">"#).utf8)).header }
+        #expect(try header("").isSubscribed == nil)
+        #expect(try header(#"<form action="/story/subscribe"><button value="subscribe">"#).isSubscribed == false)
+        #expect(try header(#"<form action="/story/subscribe"><button value="unsubscribe">"#).isSubscribed == true)
+    }
+
+    @Test func duplicateDraft() throws {
+        let aside = #"<aside class="notice duplicate"><p>Consider upvoting</p><form><input name="reviewed" value="7:0"><input name="separate" value="tok"><input name="title" value="A &#34;b&#34;">"#
+            + #"<input name="url" type="url" value="https://a.b/?c=1&amp;d"><textarea name="text">x &lt; y</textarea><button data-separate-price="12" value="anonymous"></button></form></aside>"#
+        let found = try #require(try MZParser.thread(Array((aside + thread).utf8)).header.duplicate)
+        #expect(found == Duplicate(suggestsUpvote: true, title: "A \"b\"", url: "https://a.b/?c=1&d", text: "x < y", isAnonymous: true, price: 12, confirmation: "tok", reviewed: "7:0"))
+        #expect(try MZParser.thread(Array(thread.utf8)).header.duplicate == nil)
+    }
+
+    @Test func editForms() throws {
+        let story = #"<main id="main"><form class="stack story-form"><input name="title" value="T &amp; t"><input name="id" value="7"><input name="version" value="3"><input name="url" disabled value="">"#
+            + "<textarea name=\"text\">\n\nuno</textarea><div data-paid=\"6\"></div></form>"
+        #expect(try MZParser.editForm(Array(story.utf8)) == EditForm(id: 7, version: 3, isStory: true, title: "T & t", url: nil, text: "\nuno", paid: 6, isPinned: false))
+        let reply = #"<main id="main"><form class="stack"><input name="id" value="8"><input name="version" value="0"><textarea name="text">**a**</textarea></form>"#
+        #expect(try MZParser.editForm(Array(reply.utf8)) == EditForm(id: 8, version: 0, isStory: false, title: "", url: nil, text: "**a**", paid: 0, isPinned: false))
+        #expect(MZParser.notice(Array(#"<p class="notice" role="alert">Too late.</p>"#.utf8)) == "Too late.")
+    }
 }

@@ -96,7 +96,7 @@ extension Votes {
                 case .undo:
                     windows[id] = nil
                     toast.show("Vote undone")
-                case .react: break
+                case .react, .save: break
                 }
             } catch {
                 guard epoch == Session.shared.epoch else { return }

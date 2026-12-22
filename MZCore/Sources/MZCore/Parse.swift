@@ -9,10 +9,13 @@ public enum MZParser {
 
     public static func vote(_ html: some Collection<UInt8>) throws(ParseError) -> VoteResult { try run(html) { p throws(ParseError) in try p.vote() } }
 
+    public static func editForm(_ html: some Collection<UInt8>) throws(ParseError) -> EditForm { try run(html) { p throws(ParseError) in try p.editForm() } }
+    public static func version(_ html: some Collection<UInt8>) throws(ParseError) -> Int { try run(html) { p throws(ParseError) in try p.version() } }
+
     /// The text of a page's notice, as the site's toasts show it.
     public static func notice(_ html: some Collection<UInt8>) -> String? {
         let page = String(decoding: Array(html), as: UTF8.self)
-        guard let start = page.range(of: "<p class=\"notice\">"), let end = page.range(of: "</p>", range: start.upperBound..<page.endIndex) else { return nil }
+        guard let start = page.firstRange(of: /<p class="notice"[^>]*>|<span role="status">(?=[^<])/), let end = page[start.upperBound...].firstRange(of: /<\/(p|span)>/) else { return nil }
         var text = String(page[start.upperBound..<end.lowerBound])
         if let link = text.range(of: "<a ") { text = String(text[..<link.lowerBound]) }
         text = text.replacing(/<[^>]*>/, with: "").replacing(/\s+/, with: " ")

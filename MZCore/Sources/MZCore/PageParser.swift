@@ -87,14 +87,46 @@ struct PageParser {
     private mutating func feedItems() throws(ParseError) -> FeedPage {
         var page = FeedPage(items: [])
         page.items.reserveCapacity(64)
+        var depth = 0, storyID: Int?
         while let start = s.find("<article class=\"", from: s.pos) {
             guard let end = s.find("</article>", from: start) else { throw .missing("</article>", offset: start) }
             if s.has("story", at: start + 16) {
                 page.items.append(.story(try story(start, end)))
+                s.pos = end + 10
             } else if s.has("comment\"", at: start + 16) {
-                page.items.append(.comment(try comment(start, end, depth: 0)))
+                // The inbox nests replies under the comment they answer.
+                let next = s.find("<article class=\"", from: start + 16), stop = min(next ?? end, end)
+                var comment = try comment(start, stop, depth: depth)
+                if depth == 0 { storyID = comment.source?.storyID }
+                comment.storyID = storyID
+                let after = s.pos
+                if let link = s.find("<a class=\"more-replies\" href=\"", from: after, to: next) {
+                    s.pos = link
+                    try s.require("\">")
+                    comment.more = s.text(try s.take(until: "</a>"))
+                }
+                page.items.append(.comment(comment))
+                depth = next.map { nextDepth(after: after, $0, depth) } ?? 0
+                s.pos = next ?? max(end + 10, s.pos)
+            } else {
+                s.pos = end + 10
             }
-            s.pos = end + 10
+        }
+        while s.skip("class=\"subscription-row\">") {
+            guard let end = s.find("</form>", from: s.pos) else { throw .missing("</form>", offset: s.pos) }
+            var row = s.slice(s.pos, end)
+            try row.require("name=\"id\" value=\"")
+            let id = try row.integer()
+            var subscription = Subscription(id: id, title: "Unavailable story #\(id)")
+            if row.skip("<a href=\"/item/") {
+                let target = try row.integer()
+                try row.require(">")
+                let title = s.text(try row.take(until: "</a>"))
+                subscription.target = target
+                subscription.title = target == id ? title : "Story #\(id) was merged. Open the new discussion"
+            }
+            page.items.append(.subscription(subscription))
+            s.pos = end
         }
         if page.items.isEmpty, s.find("class=\"empty", from: s.pos) == nil { throw .missing("feed items", offset: s.pos) }
         let feedback: StaticString = "<div class=\"empty search-feedback\" role=\"status\">"
@@ -142,7 +174,9 @@ struct PageParser {
 
     mutating func threadHeader() throws(ParseError) -> ThreadHeader {
         let info = try communityInfo()
-        try s.require("<section class=\"lead\">")
+        guard let lead = s.find("<section class=\"lead\">", from: s.pos) else { throw .missing("lead", offset: s.pos) }
+        let duplicate = try duplicate(before: lead)
+        s.pos = lead
         guard let end = s.find("</section>", from: s.pos) else { throw .missing("</section>", offset: s.pos) }
         var header = ThreadHeader(id: 0, story: nil, markdown: "", commentCount: 0, isClosed: false, info: info)
         if let start = s.find("<article class=\"story", from: s.pos, to: end) {
@@ -164,6 +198,11 @@ struct PageParser {
         header.story?.commentCount = header.commentCount
         guard let list = s.find("<section class=\"comments\"", from: s.pos) else { throw .missing("comments", offset: s.pos) }
         header.isClosed = s.find("This discussion is closed.", from: s.pos, to: list) != nil
+        if s.find("action=\"/story/subscribe\"", from: s.pos, to: list) != nil {
+            header.isSubscribed = s.find("value=\"unsubscribe\"", from: s.pos, to: list) != nil
+        }
+        header.isLimited = s.find("You can earn more after midnight UTC.", from: s.pos, to: list) != nil
+        header.duplicate = duplicate
         s.pos = list
         return header
     }
@@ -206,10 +245,13 @@ struct PageParser {
     mutating func viewer() throws(ParseError) -> Viewer {
         let followed = try subscriptions()
         try s.require("<div class=\"tools\">")
+        let tools = s.pos
         guard let login = s.find("<a class=\"login\" href=\"/", from: s.pos) else { throw .missing("login", offset: s.pos) }
         if s.has("<a class=\"login\" href=\"/login", at: login) { return .guest }
         try s.require("data-csrf=\"")
         let csrf = s.text(try s.take(until: "\""))
+        var inbox = s.slice(tools, login)
+        let unread = inbox.skip("id=\"inbox\"") && inbox.skip("title=\"") ? (try? inbox.integer()) ?? 0 : 0
         s.pos = login
         let picture = try avatar()
         try s.require("<span>")
@@ -217,7 +259,7 @@ struct PageParser {
         try s.require("data-balance>")
         let balance = try s.integer()
         let held = s.skip("<form hidden id=\"visit\"") && s.skip("data-held=\"") ? try s.integer() : 0
-        return .member(Account(name: name, avatar: picture, balance: balance, held: held, csrf: csrf, followed: followed))
+        return .member(Account(name: name, avatar: picture, balance: balance, held: held, csrf: csrf, followed: followed, unread: unread))
     }
 
     /// The header's Communities menu, which the site renders only for members who follow something.
@@ -319,6 +361,9 @@ struct PageParser {
             try a.require("aria-label=\"")
             story.commentCount = try a.integer()
         }
+        story.canEdit = s.find("href=\"/edit?id=", from: meta, to: links) != nil
+        story.canDelete = s.find("href=\"/delete?id=", from: meta, to: links) != nil
+        story.isSaved = s.find("class=\"bookmark marked\"", from: links, to: end) != nil
         return story
     }
 
@@ -349,7 +394,9 @@ struct PageParser {
         let time = s.date(try a.take(until: "\""))
         guard let body = a.find("<div class=\"body", from: a.pos) else { throw .missing("body", offset: a.pos) }
         let edited = a.find("<span>edited</span>", from: a.pos, to: body) != nil
+        let canEdit = a.find("href=\"/edit?id=", from: a.pos, to: body) != nil, canDelete = a.find("href=\"/delete?id=", from: a.pos, to: body) != nil
         a.pos = body
+        let unread = a.index(of: 0x3e, from: body).map { a.find("data-unread", from: body, to: $0) != nil } ?? false
         try a.require(">")
         let text = try a.take(until: "</div>")
         s.pos = a.pos
@@ -366,6 +413,11 @@ struct PageParser {
         }
         comment.markdown = writer.convert(text)
         (comment.reactions, comment.mine, comment.canReact) = try reactions(&a)
+        (comment.canEdit, comment.canDelete, comment.isUnread) = (canEdit, canDelete, unread)
+        comment.isOwn = s.find("data-own", from: start, to: row) != nil
+        comment.isSaved = a.find("class=\"bookmark marked\"", from: a.pos) != nil
+        comment.canReply = a.find("<details class=\"composer\"", from: a.pos) != nil
+        if a.skip("name=\"root\" value=\"") { comment.root = try a.integer() }
         return comment
     }
 
@@ -432,7 +484,68 @@ struct PageParser {
             vote.mine = mine
             vote.canReact = canReact
         }
+        vote.isSaved = s.find("class=\"bookmark", from: 0).map { s.has(" marked", at: $0 + 15) }
         return vote
+    }
+
+    private func duplicate(before lead: Int) throws(ParseError) -> Duplicate? {
+        guard let start = s.find("<aside class=\"notice duplicate\">", from: s.pos, to: lead) else { return nil }
+        var a = s.slice(start, s.find("</aside>", from: start, to: lead) ?? lead)
+        var found = Duplicate(suggestsUpvote: a.find("Consider upvoting", from: start) != nil, title: "", url: "", text: "", isAnonymous: false, price: 0, confirmation: nil, reviewed: "")
+        guard a.skip("name=\"reviewed\" value=\"") else {
+            if a.skip("<textarea"), a.skip(">") { found.text = s.text(try a.take(until: "</textarea>")) }
+            return found
+        }
+        found.reviewed = s.text(try a.take(until: "\""))
+        try a.require("name=\"separate\" value=\"")
+        found.confirmation = s.text(try a.take(until: "\""))
+        try a.require("name=\"title\" value=\"")
+        found.title = s.text(try a.take(until: "\""))
+        try a.require("type=\"url\" value=\"")
+        found.url = s.text(try a.take(until: "\""))
+        try a.require("<textarea")
+        try a.require(">")
+        found.text = s.text(try a.take(until: "</textarea>"))
+        try a.require("data-separate-price=\"")
+        found.price = try a.integer()
+        found.isAnonymous = a.find("value=\"anonymous\"", from: a.pos) != nil
+        return found
+    }
+
+    mutating func version() throws(ParseError) -> Int {
+        try s.require("<main id=\"main\">")
+        try s.require("name=\"version\" value=\"")
+        return try s.integer()
+    }
+
+    mutating func editForm() throws(ParseError) -> EditForm {
+        try s.require("<main id=\"main\">")
+        let isStory = s.find("class=\"stack story-form\"", from: s.pos) != nil
+        var form = EditForm(id: 0, version: 0, isStory: isStory, title: "", url: nil, text: "", paid: 0, isPinned: s.find("This story will stay pinned", from: s.pos) != nil)
+        if isStory {
+            try s.require("name=\"title\"")
+            try s.require("value=\"")
+            form.title = s.text(try s.take(until: "\""))
+        }
+        try s.require("name=\"id\" value=\"")
+        form.id = try s.integer()
+        try s.require("name=\"version\" value=\"")
+        form.version = try s.integer()
+        if isStory {
+            try s.require("name=\"url\"")
+            try s.require("value=\"")
+            form.url = s.text(try s.take(until: "\""))
+            if form.url?.isEmpty == true { form.url = nil }
+        }
+        try s.require("<textarea")
+        try s.require(">")
+        form.text = s.text(try s.take(until: "</textarea>"))
+        if form.text.hasPrefix("\n") { form.text.removeFirst() }
+        if isStory {
+            try s.require("data-paid=\"")
+            form.paid = try s.integer()
+        }
+        return form
     }
 
     private mutating func author(_ a: inout Scanner) throws(ParseError) -> Author? {

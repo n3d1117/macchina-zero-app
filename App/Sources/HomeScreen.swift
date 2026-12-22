@@ -107,6 +107,7 @@ final class HomeScreen: CanvasPage {
             switch item {
             case .story(let story): FeedRow(StoryRow(story, width: width, scale: scale, zoom: zoom, now: now))
             case .comment(let comment): FeedRow(thread.comments([comment])[0])
+            case .subscription: preconditionFailure("No page lists subscriptions yet")
             }
         }
         let band = path == "/" ? HomeCommunities(stories, width: width, zoom: zoom, now: now) : nil
@@ -416,6 +417,7 @@ final class HomeScreen: CanvasPage {
             switch rows[i].row.item {
             case .story(let story): vote(story.id, .arrow(up: up, story.ballot), {})
             case .comment(let comment): vote(comment.id, .arrow(up: up, comment.ballot), {})
+            case .subscription: break
             }
             return
         case "react":

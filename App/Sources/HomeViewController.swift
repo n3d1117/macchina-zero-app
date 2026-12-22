@@ -54,6 +54,7 @@ final class HomeViewController: CanvasViewController {
                 if story.community == nil, let path = self?.path, path.hasPrefix("/s/") { story.community = path.split(separator: "?").first?.dropFirst(3).removingPercentEncoding }
                 self?.navigationController?.pushViewController(ThreadViewController(story: story), animated: true)
             case .comment(let comment): if let story = comment.source?.storyID { self?.open(Site.comment(comment.id, story: story)) }
+            case .subscription: break
             }
         }
         screen.go = { [weak self] url in self?.open(url) }
