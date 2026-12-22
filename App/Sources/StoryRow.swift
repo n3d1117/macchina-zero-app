@@ -61,6 +61,8 @@ nonisolated struct StoryRow {
     private(set) var footer: CGFloat?
     private(set) var author: CGRect?
     private(set) var tag: CGRect?
+    private(set) var edit: CGRect?
+    private(set) var delete: CGRect?
     let label: String
     private(set) var height: CGFloat = 0
 
@@ -164,6 +166,8 @@ nonisolated struct StoryRow {
             tag = add("/" + community, .mono, 11, .active)
         }
         if story.isEdited { add("edited", .regular, 12, .muted) }
+        if story.canEdit { edit = add("Edit story", .regular, 12, .muted) }
+        if story.canDelete { delete = add("Delete", .regular, 12, .muted) }
         return bottom
     }
 

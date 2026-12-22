@@ -6,17 +6,20 @@ final class ThreadViewController: CanvasViewController {
     private var story: Story
     private let comment: Int?
     private let newest: Bool
+    private var duplicate: Duplicate?
     var storyID: Int { story.id }
+    override var community: String { story.community ?? "" }
     private var screen: ThreadScreen?
     override var subtitle: String? { story.author.name }
     private var producer: Task<Void, Never>?
     private var consumer: Task<Void, Never>?
     private var refitting: Task<Void, Never>?
 
-    init(story: Story, comment: Int? = nil, newest: Bool = false) {
+    init(story: Story, comment: Int? = nil, newest: Bool = false, duplicate: Duplicate? = nil) {
         self.story = story
         self.comment = comment
         self.newest = newest
+        self.duplicate = duplicate
         super.init(nibName: nil, bundle: nil)
         title = story.title
     }
@@ -82,9 +85,16 @@ final class ThreadViewController: CanvasViewController {
             }
         }
         screen.host = { [weak self] in self?.host($0) }
+        screen.edit = { [weak self] in self?.edit($0) }
+        screen.delete = { [weak self] in self?.delete($0) }
         screen.follow = { [weak self] in self?.follow($0) }
         screen.retarget = { [weak self] in self?.relayout(Set($0)) }
         screen.post = { [weak self] composer, anonymous in self?.post(composer, anonymous: anonymous) { self?.posted($0) } }
+        screen.separate = { [weak self] in
+            guard let self else { return }
+            present(FormViewController.sheet(.separate($0, community), over: self), animated: true)
+        }
+        if let duplicate { screen.show(duplicate) }
         if let comment { screen.jump(to: comment) }
         self.screen = screen
         page = screen
@@ -201,7 +211,11 @@ final class ThreadViewController: CanvasViewController {
         }
     }
 
-    override func viewerChanged() { Task { _ = await refresh() } }
+    override func viewerChanged() {
+        duplicate = nil
+        screen?.dropDuplicate()
+        Task { _ = await refresh() }
+    }
 
     override func apply(_ id: Int, _ result: VoteResult) {
         guard let screen else { return }

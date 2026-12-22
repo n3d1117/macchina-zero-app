@@ -415,6 +415,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         switch id {
         case "search": toggleSearch()
         case "inbox": show(Self.inbox)
+        case "submit": submit()
         default: page?.handleTap(id: id, pointPt: pointPt)
         }
     }
@@ -600,7 +601,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
                 guard let self, !Task.isCancelled, navigationController?.topViewController === self,
                       navigationController?.transitionCoordinator == nil, presentedViewController == nil else { return }
                 if let story {
-                    let thread = ThreadViewController(story: story, comment: comment, newest: newest)
+                    let thread = ThreadViewController(story: story, comment: comment, newest: newest, duplicate: header?.duplicate)
                     thread.revealComments = url.fragment() == "comments"
                     navigationController?.pushViewController(thread, animated: true)
                 } else {
@@ -641,7 +642,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     @concurrent private static func viewer(_ data: Data) async throws -> Viewer { try MZParser.viewer(data) }
 
-    var toast: Toast? { (navigationController as? Navigation)?.toast }
+    var toast: Toast? { (navigationController as? Navigation)?.toast ?? (navigationController as? Sheet)?.toast }
 
     /// Says why the site turned something down, or that it could not be reached.
     func fail(_ error: any Error, unsure: String = "Connection interrupted. Please try again.") {
@@ -748,7 +749,8 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     func host(_ field: TextArea) {
         scrollView.addSubview(field)
-        scrollView.keyboardDismissMode = .interactive
+        // A sheet can't be dragged down while the keyboard follows the finger.
+        scrollView.keyboardDismissMode = navigationController is Sheet ? .onDrag : .interactive
         canvas.accessibleViews = scrollView.subviews.filter { $0 is TextArea }
         field.moved = { [weak self] in
             // The form grows first, so the caret is measured where it ends up.
@@ -760,6 +762,16 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     func formChanged() { canvas.requestRender() }
 
     func keyboardChanged(_ duration: TimeInterval, _ options: UIView.AnimationOptions) {}
+
+    func edit(_ post: Post) { present(FormViewController.sheet(.edit(post), over: self), animated: true) }
+
+    /// The community the page is in, which Submit posts to. Empty for Home.
+    var community: String { "" }
+
+    private func submit() {
+        guard case .member = Session.shared.state else { return logIn() }
+        present(Sheet(WriterViewController(StoryForm(community: community), over: self), heading: ("Writing in", Site.scope(community))), animated: true)
+    }
 
     func revealCaret(animated: Bool = false) {
         guard let (field, bottom) = typing, let caret = field.caret(in: scrollView), !scrollView.isTracking else { return }

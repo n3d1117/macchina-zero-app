@@ -52,6 +52,7 @@ final class Navigation: UINavigationController, UIGestureRecognizerDelegate, UIN
         Session.shared.start(isReading: { [weak self] in !(self?.presentedViewController is SFSafariViewController) && UIApplication.shared.applicationState != .background }) { [weak self] in
             guard let self else { return }
             masthead.canvas.requestRender()
+            (presentedViewController as? Sheet)?.sessionChanged()
             for case let page as CanvasViewController in viewControllers {
                 (page as? CommunitiesViewController)?.sessionChanged()
                 page.canvas.requestRender()

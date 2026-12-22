@@ -96,6 +96,8 @@ final class Session {
     }
 
     func logOut() {
+        StoryForm.forget()
+        FormViewController.forget()
         guard case .member(let account) = state, let cookie else { return forget() }
         forget()
         Task { try? await MZClient(cookies: nil).logOut(csrf: account.csrf, session: cookie.value) }

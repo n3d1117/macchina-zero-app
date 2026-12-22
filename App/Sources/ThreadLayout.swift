@@ -232,7 +232,7 @@ nonisolated struct CommentLayout {
     var headingHeight: CGFloat = 0
     var parent: (rect: CGRect, id: Int)?
     var author: CGRect?
-    var context: CGRect?
+    var context, edit, delete: CGRect?
     var body = Ink()
     var bodyHeight: CGFloat = 0
     var reactions: [Badge] = []
@@ -386,6 +386,8 @@ nonisolated struct ThreadLayout {
         if let time = c.time { groups.append(([text(StoryRow.age(from: time, to: now), .regular, .muted)], 0, 2)) }
         if c.isEdited, c.status == .live { groups.append(([text("edited", .regular, .muted)], 0, 2)) }
         if c.source != nil || inbox { groups.append(([text("context", .regular, .muted)], 0, 4)) }
+        if c.canEdit { groups.append(([text("Edit", .regular, .muted)], 0, 5)) }
+        if c.canDelete { groups.append(([text("Delete", .regular, .muted)], 0, 6)) }
         func width(_ group: (pieces: [Piece], gap: CGFloat, tag: Int)) -> CGFloat { group.pieces.reduce(0) { $0 + $1.width } + group.gap * CGFloat(group.pieces.count - 1) }
 
         var lines: [[Int]] = [[]], x: CGFloat = 0
@@ -431,6 +433,8 @@ nonisolated struct ThreadLayout {
                 let link = CGRect(x: start - 4, y: middle - reach, width: x - start + 8, height: reach * 2)
                 switch groups[g].tag {
                 case 4: row.context = link
+                case 5: row.edit = link
+                case 6: row.delete = link
                 default: break
                 }
                 if groups[g].tag == 3 { row.author = CGRect(x: start - 4, y: top, width: x - start + 8, height: height) }

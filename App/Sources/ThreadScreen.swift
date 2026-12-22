@@ -20,6 +20,9 @@ final class ThreadScreen: CanvasPage {
     /// Puts a form's text field over the page.
     var host: (Composer) -> Void = { _ in }
     var post: (Composer, Bool) -> Void = { _, _ in }
+    var edit: (Post) -> Void = { _ in }
+    var delete: (Post) -> Void = { _ in }
+    var separate: (Duplicate) -> Void = { _ in }
     var follow: (Bool) -> Void = { _ in }
     /// The linked comment changed, so the badge on the member's own moves.
     var retarget: ([Int]) -> Void = { _ in }
@@ -102,6 +105,7 @@ final class ThreadScreen: CanvasPage {
         isClosed = other?.isClosed ?? (!story.isPinned && Int(Date().timeIntervalSince1970) - story.time >= 14 * 86400)
         isSubscribed = other?.isSubscribed
         composer = other?.composer ?? Composer(root: story.id, parent: story.id)
+        duplicate = other?.duplicate
         if let other, other.zoom == zoom, other.width == width {
             lead = other.lead
             body = other.body ?? other.incomingBody
@@ -237,7 +241,52 @@ final class ThreadScreen: CanvasPage {
 
     // MARK: Geometry
 
-    private var head: CGFloat { Pen.toolbarHeight(community: community != nil, tabs: false) }
+    private var head: CGFloat { noticeTop + (notice?.height ?? 0) }
+    private var noticeTop: CGFloat { Pen.toolbarHeight(community: community != nil, tabs: false) }
+
+    /// The site's answer to a link it already has, with the text the member meant to publish.
+    private(set) var duplicate: Duplicate?
+    private var noticed: (zoom: Zoom, isClosed: Bool, layout: FormLayout, height: CGFloat)?
+
+    func show(_ duplicate: Duplicate) {
+        self.duplicate = duplicate
+        if !duplicate.text.isEmpty { composer?.review(duplicate.text, anonymous: duplicate.isAnonymous) }
+        needsLayout = true
+    }
+
+    func dropDuplicate() {
+        guard duplicate != nil else { return }
+        (duplicate, noticed) = (nil, nil)
+        needsLayout = true
+    }
+
+    private var notice: (layout: FormLayout, height: CGFloat)? {
+        guard let duplicate else { return nil }
+        if let noticed, noticed.zoom == zoom, noticed.isClosed == isClosed { return (noticed.layout, noticed.height) }
+        var page = FormLayout(zoom, x: 18, width: width - 32)
+        page.flow.y = 14
+        page.text([Markdown.Span(text: "This link was already posted here.", style: .bold), Markdown.Span(text: " No vote or charge." + (duplicate.suggestsUpvote ? " Consider upvoting the original (2 streetcred)." : ""))], size: 14, leading: 21)
+        if !duplicate.text.isEmpty {
+            page.flow.y += 6
+            if isClosed {
+                page.text([Markdown.Span(text: "Your unpublished text", style: .bold)], size: 14, leading: 21)
+                page.text(duplicate.text, size: 14, leading: 21, tone: .muted)
+            } else {
+                page.text("Review your comment draft below. Nothing has been published.", size: 14, leading: 21)
+                page.link("notice.draft", "Go to comment draft", x: 18, middle: page.flow.y + 6 + zoom(10.5), size: zoom(14))
+                page.flow.y += 6 + zoom(21)
+            }
+        }
+        if duplicate.confirmation != nil {
+            page.flow.y += 6
+            page.link("notice.separate", "Publish separately", x: 18, middle: page.flow.y + zoom(10.5), size: zoom(14), font: .semibold)
+            page.flow.y += zoom(21)
+        }
+        page.flow.y += 14
+        noticed = (zoom, isClosed, page, page.flow.y)
+        return (page, page.flow.y)
+    }
+
     private var barTop: CGFloat {
         let top = head + lead.height
         return top + (body.map { $0.height > 0 ? 7 + $0.height : 0 } ?? 0) + 14
@@ -583,6 +632,12 @@ final class ThreadScreen: CanvasPage {
     private func drawLead(_ pen: Pen, _ width: CGFloat, _ top: CGFloat, tab: CGFloat) {
         guard commentsTop + top > -pen.margin else { return }
         let theme = pen.theme, y = top, row = lead
+        if let notice {
+            let rect = CGRect(x: 0, y: y - notice.height, width: width, height: notice.height)
+            pen.fill(rect, theme.tint)
+            pen.fill(CGRect(x: 0, y: rect.minY, width: 4, height: rect.height), theme.voted)
+            notice.layout.draw(pen, y: rect.minY)
+        }
         let zoom = row.zoom, left = row.left
         pen.votes(row.score, row.story.ballot, zoom, x: zoom.icon(21), top: y + zoom.icon(32), step: 24, id: "lead")
         let actions = y + (row.footer ?? 20 + zoom(17) * 1.35 / 2)
@@ -599,6 +654,8 @@ final class ThreadScreen: CanvasPage {
             links["tag.lead"] = Site.community(community)
             pen.hit("tag.lead", tag.offsetBy(dx: 0, dy: y), role: .link, label: "/" + community, z: 1)
         }
+        if let edit = row.edit { pen.hit("edit.lead", edit.offsetBy(dx: 0, dy: y), label: "Edit story", z: 1, radius: 4) }
+        if let delete = row.delete { pen.hit("delete.lead", delete.offsetBy(dx: 0, dy: y), label: "Delete", z: 1, radius: 4) }
         let titles = row.texts.filter { $0.role == .semibold }
         if let url = row.story.url.flatMap(URL.init(string:)), let last = titles.last {
             let rect = CGRect(x: left, y: y + 10, width: width - left - (zoom.isStacked ? 14 : zoom.icon(80)), height: last.baseline + zoom(8) - 10)
@@ -706,6 +763,8 @@ final class ThreadScreen: CanvasPage {
             if let parent = row.parent {
                 pen.hit("parent.\(i)", parent.rect.offsetBy(dx: 0, dy: top), role: .link, label: "Go to parent comment", z: 1)
             }
+            if let edit = row.edit { pen.hit("edit.\(i)", edit.offsetBy(dx: 0, dy: top), label: "Edit", z: 1, radius: 4) }
+            if let delete = row.delete { pen.hit("delete.\(i)", delete.offsetBy(dx: 0, dy: top), label: "Delete", z: 1, radius: 4) }
             if let author = row.author, let name = row.comment.author?.name {
                 links["author.\(i)"] = Site.profile(name)
                 pen.hit("author.\(i)", author.offsetBy(dx: 0, dy: top), role: .link, label: name, z: 1)
@@ -731,12 +790,17 @@ final class ThreadScreen: CanvasPage {
 
     private func save(_ id: String, _ isSaved: Bool) -> Menu.Item { .tap("save." + id, title: isSaved ? "Remove Bookmark" : "Save", symbol: isSaved ? "bookmark.slash" : "bookmark") }
 
+    private func changes(_ id: String, _ canEdit: Bool, _ canDelete: Bool) -> [Menu.Item] {
+        (canEdit ? [.tap("edit." + id, title: "Edit", symbol: "pencil")] : []) + (canDelete ? [.tap("delete." + id, title: "Delete", symbol: "trash")] : [])
+    }
+
     func menu(for id: String) -> Menu? {
         if ["post", "story", "body.lead"].contains(id) {
             let link = CanvasViewController.item(lead.story.id)
             var items: [Menu.Item] = links["story"] == nil ? [] : [.tap("story", title: "Open Link", symbol: "safari")]
             if let body, body.height > 0 { items.append(.copyText(body.ink.plain.trimmingCharacters(in: .newlines))) }
             items.append(save("lead", lead.story.isSaved))
+            items += changes("lead", lead.story.canEdit, lead.story.canDelete)
             return Menu(items: items + [.copyLink(link), .share(link)], regions: ["post"])
         }
         if let url = links[id] { return Menu(items: [.opener(id, url), .copyLink(url), .share(url)]) }
@@ -748,6 +812,7 @@ final class ThreadScreen: CanvasPage {
         if rows[i].live {
             if rows[i].comment.canReply { items.append(.tap("reply.\(i)", title: "Reply", symbol: "arrowshape.turn.up.left")) }
             items.append(save(String(i), rows[i].comment.isSaved))
+            items += changes(String(i), rows[i].comment.canEdit, rows[i].comment.canDelete)
         }
         let link = Site.comment(rows[i].id, story: lead.story.id)
         items += [.copyLink(link), .share(link)]
@@ -824,6 +889,17 @@ final class ThreadScreen: CanvasPage {
         case "reply":
             guard let i = parts.last.flatMap({ Int($0) }), i < rows.count else { return }
             isGuest ? logIn() : openReply(to: rows[i].id)
+        case "edit", "delete":
+            let story = lead.story
+            var post = Post(id: story.id, story: story.id, title: story.title, community: story.community ?? "")
+            if parts.last != "lead" {
+                guard let i = parts.last.flatMap({ Int($0) }), i < rows.count else { return }
+                post = Post(id: rows[i].id, story: story.id)
+            }
+            parts.first == "edit" ? edit(post) : delete(post)
+        case "notice":
+            guard let duplicate else { return }
+            parts.last == "separate" ? separate(duplicate) : scrollView.setContentOffset(CGPoint(x: 0, y: min(barTop + push, max(0, scrollView.contentSize.height - scrollView.bounds.height))), animated: true)
         case "react":
             guard let i = parts.last.flatMap({ Int($0) }), i < rows.count else { return }
             picking = picking == rows[i].id ? nil : rows[i].id

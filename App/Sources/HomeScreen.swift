@@ -40,6 +40,8 @@ final class HomeScreen: CanvasPage {
     var unsubscribe: (Int) -> Void = { _ in }
     var host: (Composer) -> Void = { _ in }
     var post: (Composer, Bool) -> Void = { _, _ in }
+    var edit: (Post) -> Void = { _ in }
+    var delete: (Post) -> Void = { _ in }
     private(set) var reply: Composer?
     /// The row key whose reaction panel is open.
     private var picking: Int? { didSet { if picking != oldValue { choosing = nil } } }
@@ -539,9 +541,19 @@ final class HomeScreen: CanvasPage {
             case .subscription: break
             }
             return
-        case "reply":
-            guard let i = parts.last.flatMap({ Int($0) }), i < rows.count, case .comment(let comment) = rows[i].row.item else { return }
-            if case .guest = Session.shared.state { logIn() } else { openReply(comment) }
+        case "reply", "edit", "delete":
+            guard let i = parts.last.flatMap({ Int($0) }), i < rows.count else { return }
+            if case .story(let story) = rows[i].row.item {
+                let post = Post(id: story.id, story: story.id, title: story.title, community: story.community ?? "")
+                return parts[0] == "edit" ? edit(post) : delete(post)
+            }
+            guard case .comment(let comment) = rows[i].row.item else { return }
+            let post = Post(id: comment.id, story: comment.storyID ?? comment.root ?? comment.id)
+            switch parts[0] {
+            case "edit": edit(post)
+            case "delete": delete(post)
+            default: if case .guest = Session.shared.state { logIn() } else { openReply(comment) }
+            }
             return
         case "unsubscribe":
             if let i = parts.last.flatMap({ Int($0) }), i < rows.count, case .subscription(let row) = rows[i].row.body { unsubscribe(row.subscription.id) }
@@ -631,19 +643,23 @@ final class HomeScreen: CanvasPage {
 
     private func save(_ i: Int, _ isSaved: Bool) -> Menu.Item { .tap("save.\(i)", title: isSaved ? "Remove Bookmark" : "Save", symbol: isSaved ? "bookmark.slash" : "bookmark") }
 
+    private func changes(_ i: Int, _ canEdit: Bool, _ canDelete: Bool) -> [Menu.Item] {
+        (canEdit ? [.tap("edit.\(i)", title: "Edit", symbol: "pencil")] : []) + (canDelete ? [.tap("delete.\(i)", title: "Delete", symbol: "trash")] : [])
+    }
+
     func menu(for id: String) -> Menu? {
         if let url = links[id] { return Menu(items: [.opener(id, url), .copyLink(url), .share(url)]) }
         guard let i = index(id, "row"), i < rows.count else { return nil }
         switch rows[i].row.body {
         case .story(let row):
             let story = row.story, link = Site.item(story.id)
-            return Menu(items: [.open] + (story.url.flatMap(URL.init(string:)).map { [.browse($0)] } ?? []) + [save(i, story.isSaved)] + [.copyLink(link), .share(link)])
+            return Menu(items: [.open] + (story.url.flatMap(URL.init(string:)).map { [.browse($0)] } ?? []) + [save(i, story.isSaved)] + changes(i, story.canEdit, story.canDelete) + [.copyLink(link), .share(link)])
         case .comment(let row):
             let text: [Menu.Item] = row.live ? [.copyText(row.body.plain.trimmingCharacters(in: .whitespacesAndNewlines))] : []
             let link = row.comment.storyID.map { Site.comment(row.id, story: $0) }
             guard let link else { return text.isEmpty ? nil : Menu(items: text) }
             return Menu(items: [.open] + text + (row.live ? (row.comment.canReply ? [.tap("reply.\(i)", title: "Reply", symbol: "arrowshape.turn.up.left")] : [])
-                + [save(i, row.comment.isSaved)] : []) + [.copyLink(link), .share(link)])
+                + [save(i, row.comment.isSaved)] + changes(i, row.comment.canEdit, row.comment.canDelete) : []) + [.copyLink(link), .share(link)])
         case .subscription: return nil
         }
     }
@@ -684,6 +700,8 @@ final class HomeScreen: CanvasPage {
                 pen.hit(id, rect, label: row.label, value: isVisited ? "visited" : nil, radius: 0)
                 if let rect = story.author { link("author.\(i)", Site.profile(author.name), rect.offsetBy(dx: 0, dy: y + top), label: author.name, pen) }
                 if let rect = story.tag, let name = story.story.community { link("tag.\(i)", Site.community(name), rect.offsetBy(dx: 0, dy: y + top), label: "/" + name, pen) }
+                if let rect = story.edit { pen.hit("edit.\(i)", rect.offsetBy(dx: 0, dy: y + top), label: "Edit story", z: 1, radius: 4) }
+                if let rect = story.delete { pen.hit("delete.\(i)", rect.offsetBy(dx: 0, dy: y + top), label: "Delete", z: 1, radius: 4) }
             case .comment(let comment):
                 draw(comment, row, i, pen, width, y + top)
                 let opens = comment.comment.storyID != nil
@@ -817,6 +835,8 @@ final class HomeScreen: CanvasPage {
         pen.commentHead(c, top: top, id: String(i))
         if let rect = c.author, let name = c.comment.author?.name { link("author.\(i)", Site.profile(name), rect.offsetBy(dx: 0, dy: top), label: name, pen) }
         if let rect = c.context, let story = c.comment.storyID { link("context.\(i)", Site.comment(c.id, story: story), rect.offsetBy(dx: 0, dy: top), label: "View in context", pen) }
+        if let rect = c.edit { pen.hit("edit.\(i)", rect.offsetBy(dx: 0, dy: top), label: "Edit", z: 1, radius: 4) }
+        if let rect = c.delete { pen.hit("delete.\(i)", rect.offsetBy(dx: 0, dy: top), label: "Delete", z: 1, radius: 4) }
         let bodyTop = top + c.headingHeight + CommentLayout.gap
         pen.ink(c.body, dy: bodyTop, shifts: shifts("row.\(i)", c.body))
         for body in c.body.links { link("link.\(i).\(body.id)", body.url, body.rect.offsetBy(dx: 0, dy: bodyTop), label: body.label, pen, z: 2) }
@@ -1025,6 +1045,9 @@ extension Pen {
         idle.fill(CGRect(x: 56, y: y + 7, width: submit, height: 25), Theme.sun)
         idle.icon(.plus, 16, at: CGPoint(x: isShort ? 70 : 69, y: y + 19.5), Theme.night)
         if !isShort { idle.text("Submit", x: 84, middle: y + 19.5, .monoMedium, 13, Theme.night) }
+        if searching == nil {
+            pen.hit("submit", CGRect(x: 50, y: y, width: submit + 10, height: 39), label: "Submit to " + Site.scope(state.community?.name ?? ""), radius: 0, tint: Theme.nightText)
+        }
         switch Session.shared.state {
         case .guest:
             let login = atlas.measureWidth(text: "Log in", role: .monoMedium, sizePt: 13)

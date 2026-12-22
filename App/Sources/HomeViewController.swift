@@ -77,6 +77,8 @@ final class HomeViewController: CanvasViewController {
         }
         screen.share = { [weak self] in self?.share($0, from: $1) }
         screen.host = { [weak self] in self?.host($0) }
+        screen.edit = { [weak self] in self?.edit($0) }
+        screen.delete = { [weak self] in self?.delete($0) }
         screen.post = { [weak self] composer, anonymous in
             self?.post(composer, anonymous: anonymous) { id in
                 self?.screen.closeReply()
@@ -248,6 +250,8 @@ final class HomeViewController: CanvasViewController {
     }
 
     override func read(_ ids: Set<Int>) { update(screen.read(ids)) }
+
+    override var community: String { path.hasPrefix("/s/") ? String(path.dropFirst(3).split(separator: "?")[0]) : "" }
 
     override var typing: (field: TextArea, bottom: CGFloat)? { screen.typing }
 
