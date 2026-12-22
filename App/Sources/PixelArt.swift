@@ -8,6 +8,8 @@ nonisolated enum Icon: String {
     case down = "M5 2h6v4h4v2h-2v2h-2v2H9v2H7v-2H5v-2H3V8H1V6h4z"
     case bubble = "M1 2h14v10H8v1H6v1H4v1H3v-3H1zM3 4v6h2v2h1v-1h1v-1h6V4z"
     case save = "M3 1h10v14h-2v-2H9v-1H7v1H5v2H3zM5 3v8h1v-1h4v1h1V3z"
+    case saved = "M3 1h10v14h-2v-2H9v-1H7v1H5v2H3z"
+    case mail = "M1 2h14v12H1zM3 4v2h2v2h2v2h2V8h2V6h2V4zM3 8v4h10V8h-1v2h-2v1H6v-1H4V8z"
     case pin = "M4 1h8v2h-1v4h2v2h1v2H9v4H7v-4H2V9h1V7h2V3H4z"
     case close = "M2 2h3v1h1v1h1v1h2V4h1V3h1V2h3v3h-1v1h-1v1h-1v2h1v1h1v1h1v3h-3v-1h-1v-1H9v-1H7v1H6v1H5v1H2v-3h1v-1h1V9h1V7H4V6H3V5H2z"
     case search = "M3 1h7v2h2v7h-1v1h2v2h2v2h-3v-2h-2v-2H3V9H1V3h2zM4 3v1H3v4h1v1h5V8h1V4H9V3z"

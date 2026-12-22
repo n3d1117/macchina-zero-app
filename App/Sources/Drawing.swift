@@ -9,6 +9,8 @@ extension Theme {
         case .muted: muted
         case .active: active
         case .paper: paper
+        case .voted: voted
+        case .night: Theme.night
         }
     }
 }
@@ -23,6 +25,8 @@ extension Pen {
             case .active: theme.active
             case .line: theme.line
             case .highlight: theme.highlight
+            case .sun: Theme.sun
+            case .paper: theme.paper
             }
             let rect = box.rect.offsetBy(dx: 0, dy: dy)
             if box.round {
@@ -85,14 +89,31 @@ extension Pen {
         }
         let middle = top + row.reactionsHeight + zoom.icon(16.5)
         var reply = row.contentX + zoom.icon(74)
-        icon(.save, zoom.icon(16), at: CGPoint(x: row.contentX + zoom.icon(12), y: middle), theme.muted, opacity: 0.78)
+        bookmark(row.comment.isSaved, zoom.icon(16), at: CGPoint(x: row.contentX + zoom.icon(12), y: middle), width: zoom.icon(27), height: zoom.icon(33), id: id)
         if share {
-            icon(.share, zoom.icon(16), at: CGPoint(x: row.contentX + zoom.icon(39.4), y: middle), theme.muted, opacity: 0.78)
+            self.share(zoom.icon(16), at: CGPoint(x: row.contentX + zoom.icon(39.4), y: middle), width: zoom.icon(27), height: zoom.icon(33), id: id)
         } else {
             reply -= zoom.icon(30)
         }
+        guard row.comment.canReply else { return }
         icon(.bubble, zoom.icon(16), at: CGPoint(x: reply, y: middle), theme.muted)
         text("Reply", x: reply + zoom.icon(13.3), middle: middle, .regular, zoom.icon(13), theme.muted)
+        if let id {
+            let width = zoom.icon(24) + ctx.atlas.measureWidth(text: "Reply", role: .regular, sizePt: zoom.icon(13))
+            hit("reply.\(id)", CGRect(x: reply - zoom.icon(11), y: middle - zoom.icon(16.5), width: width + zoom.icon(4), height: zoom.icon(33)), label: "Reply", z: 3, radius: 4)
+        }
+    }
+
+    func bookmark(_ isSaved: Bool, _ size: CGFloat, at center: CGPoint, width: CGFloat, height: CGFloat, id: String?) {
+        icon(isSaved ? .saved : .save, size, at: center, isSaved ? theme.active : theme.muted, opacity: isSaved ? 1 : 0.78)
+        guard let id else { return }
+        let label = if case .guest = Session.shared.state { "Log in to save" } else { isSaved ? "Remove bookmark" : "Save" }
+        hit("save.\(id)", CGRect(x: center.x - width / 2, y: center.y - height / 2, width: width, height: height), label: label, z: 3, radius: 4)
+    }
+
+    func share(_ size: CGFloat, at center: CGPoint, width: CGFloat, height: CGFloat, id: String?) {
+        icon(.share, size, at: center, theme.muted, opacity: 0.78)
+        if let id { hit("share.\(id)", CGRect(x: center.x - width / 2, y: center.y - height / 2, width: width, height: height), label: "Share", z: 3, radius: 4) }
     }
 
     private func width(_ badge: CommentLayout.Badge, _ zoom: Zoom) -> CGFloat {

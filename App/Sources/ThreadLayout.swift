@@ -5,6 +5,7 @@ import ZeroKitCore
 
 nonisolated enum ThreadBatch: @unchecked Sendable {
     case lead(StoryRow)
+    case discussion(ThreadHeader)
     case body(LeadBody, count: Int)
     case comments([CommentLayout])
     case banner(Banner)
@@ -20,7 +21,7 @@ nonisolated struct LeadBody {
 }
 
 nonisolated struct Ink {
-    enum Fill { case tint, border, active, line, highlight }
+    enum Fill { case tint, border, active, line, highlight, sun, paper }
 
     struct Box {
         var rect: CGRect
@@ -231,6 +232,7 @@ nonisolated struct CommentLayout {
     var headingHeight: CGFloat = 0
     var parent: (rect: CGRect, id: Int)?
     var author: CGRect?
+    var context: CGRect?
     var body = Ink()
     var bodyHeight: CGFloat = 0
     var reactions: [Badge] = []
@@ -256,6 +258,10 @@ nonisolated struct ThreadLayout {
     let zoom: Zoom
     let now: Int
     var names: [Int: String] = [:]
+    /// Whether every comment links back to its thread, as in the inbox.
+    var inbox = false
+    /// The linked comment, which wears a badge when it is the member's own.
+    var target: Int?
 
     init(width: CGFloat, scale: CGFloat, zoom: Zoom, now: Int) {
         self.zoom = zoom
@@ -346,16 +352,16 @@ nonisolated struct ThreadLayout {
     }
 
     private struct Piece {
-        enum Kind { case text(String, FontRole, StoryRow.Tone), avatar, badge }
+        enum Kind { case text(String, FontRole, StoryRow.Tone, CGFloat), avatar, badge, own }
         var kind: Kind
         var width: CGFloat
     }
 
     private func heading(_ c: Comment, into row: inout CommentLayout) {
         let size = zoom(12), side = zoom.icon(30), badge = zoom(27.8), room = row.right - row.contentX - zoom.icon(67)
-        func text(_ s: String, _ role: FontRole, _ tone: StoryRow.Tone, beside used: CGFloat = 0) -> Piece {
+        func text(_ s: String, _ role: FontRole, _ tone: StoryRow.Tone, beside used: CGFloat = 0, size: CGFloat = zoom(12)) -> Piece {
             let s = Fonts.fit(s, role, size, in: room - used)
-            return Piece(kind: .text(s, role, tone), width: Fonts.width(s, role, size))
+            return Piece(kind: .text(s, role, tone, size), width: Fonts.width(s, role, size))
         }
         var groups: [(pieces: [Piece], gap: CGFloat, tag: Int)] = []
         if c.status == .live, let author = c.author {
@@ -371,22 +377,23 @@ nonisolated struct ThreadLayout {
             }
             groups.append(([Piece(kind: .avatar, width: side), text(label, .bold, .muted, beside: side + 6)], 6, 0))
         }
-        if let parent = c.parentID, let name = names[parent] ?? c.source.flatMap(Self.replyName) {
+        if !inbox, let parent = c.parentID, let name = names[parent] ?? c.source.flatMap(Self.replyName) {
             groups.append(([text("↩\u{FE0E}", .medium, .active), text(name, .medium, .active, beside: zoom(16) + 3)], 3, 1))
         }
-        var links: [Piece] = []
-        if let time = c.time { links.append(text(StoryRow.age(from: time, to: now), .regular, .muted)) }
-        if c.isEdited, c.status == .live { links.append(text("edited", .regular, .muted)) }
-        if zoom.isStacked {
-            groups += links.map { ([$0], 0, 2) }
-        } else if !links.isEmpty {
-            groups.append((links, 7, 2))
-        }
+        if c.isUnread { groups.append(([text("NEW", .monoMedium, .voted, size: zoom(11))], 0, 0)) }
+        if c.isOwn, c.id == target { groups.append(([Piece(kind: .own, width: Fonts.width("YOUR COMMENT", .monoBold, zoom(11)) + 10)], 0, 0)) }
+        let links = groups.count
+        if let time = c.time { groups.append(([text(StoryRow.age(from: time, to: now), .regular, .muted)], 0, 2)) }
+        if c.isEdited, c.status == .live { groups.append(([text("edited", .regular, .muted)], 0, 2)) }
+        if c.source != nil || inbox { groups.append(([text("context", .regular, .muted)], 0, 4)) }
+        func width(_ group: (pieces: [Piece], gap: CGFloat, tag: Int)) -> CGFloat { group.pieces.reduce(0) { $0 + $1.width } + group.gap * CGFloat(group.pieces.count - 1) }
 
         var lines: [[Int]] = [[]], x: CGFloat = 0
         for (i, group) in groups.enumerated() {
-            let w = group.pieces.reduce(0) { $0 + $1.width } + group.gap * CGFloat(group.pieces.count - 1)
-            if !lines[lines.count - 1].isEmpty, x + 7 + w > room {
+            let w = width(group)
+            // The links move to the next line together when they fit there.
+            let together = i == links && !zoom.isStacked ? groups[links...].reduce(-7) { $0 + 7 + width($1) } : w
+            if !lines[lines.count - 1].isEmpty, x + 7 + (together > room ? w : together) > room {
                 lines.append([])
                 x = 0
             }
@@ -407,17 +414,25 @@ nonisolated struct ThreadLayout {
                 for (k, piece) in groups[g].pieces.enumerated() {
                     if k > 0 { x += groups[g].gap }
                     switch piece.kind {
-                    case .text(let s, let role, let tone):
+                    case .text(let s, let role, let tone, let size):
                         ink.texts.append(StoryRow.Text(string: s, x: x, baseline: middle + textOffset, role: role, size: size, tone: tone))
                     case .badge:
                         ink.boxes.append(Ink.Box(rect: CGRect(x: x, y: middle - zoom(7.5), width: badge, height: zoom(15)), fill: .active))
                         ink.texts.append(StoryRow.Text(string: "MOD", x: x + zoom(4.4), baseline: middle + zoom(3.6), role: .monoBold, size: zoom(10), tone: .paper))
+                    case .own:
+                        ink.boxes.append(Ink.Box(rect: CGRect(x: x, y: middle - zoom(8.5), width: piece.width, height: zoom(17)), fill: .sun))
+                        ink.texts.append(StoryRow.Text(string: "YOUR COMMENT", x: x + 5, baseline: middle + zoom(4), role: .monoBold, size: zoom(11), tone: .night))
                     case .avatar:
                         break
                     }
                     x += piece.width
                 }
                 if groups[g].tag == 1, let parent = c.parentID { row.parent = (CGRect(x: start - 4, y: middle - reach, width: x - start + 8, height: reach * 2), parent) }
+                let link = CGRect(x: start - 4, y: middle - reach, width: x - start + 8, height: reach * 2)
+                switch groups[g].tag {
+                case 4: row.context = link
+                default: break
+                }
                 if groups[g].tag == 3 { row.author = CGRect(x: start - 4, y: top, width: x - start + 8, height: height) }
             }
             top += height + 2

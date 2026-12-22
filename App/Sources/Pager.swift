@@ -73,6 +73,7 @@ final class Tabs {
         let base = path.split(separator: "?").first.map(String.init) ?? path
         if base.hasPrefix("/s/") { return [base, base + "?show=new", base + "?show=comments"] }
         if base.hasPrefix("/u/") { return [base, base + "?show=stories", base + "?show=comments"] }
+        if base == "/replies" { return ["unread", "comments", "subscribed", "all"].map { "/replies?show=" + $0 } }
         return ["/", "/new", "/comments", "/communities"]
     }
 

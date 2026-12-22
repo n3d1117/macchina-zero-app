@@ -187,10 +187,28 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         canvas.onAccessibilityFocus = { [weak self] in self?.reveal($0) }
         canvas.accessibilityActions = { [weak self] in self?.accessibilityActions(for: $0) ?? [] }
         NotificationCenter.default.addObserver(self, selector: #selector(voteChanged), name: Votes.changed, object: nil)
+        for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardWillHideNotification] {
+            NotificationCenter.default.addObserver(self, selector: #selector(keyboardMoved), name: name, object: nil)
+        }
+        NotificationCenter.default.addObserver(self, selector: #selector(postChanged), name: Self.postsChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(viewerChanged), name: Session.viewerChanged, object: nil)
     }
 
     @objc func viewerChanged() {}
+
+    /// Posted after the member publishes, edits or deletes something, with its story and whether the story itself changed.
+    static let postsChanged = Notification.Name("MZPostsChanged")
+
+    func announce(story: Int, isStory: Bool = false) {
+        NotificationCenter.default.post(name: Self.postsChanged, object: self, userInfo: ["story": story, "isStory": isStory])
+    }
+
+    @objc private func postChanged(_ note: Notification) {
+        guard note.object as? CanvasViewController !== self, let story = note.userInfo?["story"] as? Int, let isStory = note.userInfo?["isStory"] as? Bool else { return }
+        postsChanged(story, isStory: isStory)
+    }
+
+    func postsChanged(_ story: Int, isStory: Bool) {}
 
     @objc private func voteChanged(_ note: Notification) {
         guard let id = note.userInfo?["id"] as? Int, let result = note.userInfo?["result"] as? VoteResult else { return }
@@ -211,17 +229,18 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         Session.shared.touch()
         canvas.requestRender()
         (navigationController as? Navigation)?.masthead.update()
-        refresher.pulled(-scrollView.contentOffset.y, dragging: scrollView.isTracking)
+        if refreshes { refresher.pulled(-scrollView.contentOffset.y, dragging: scrollView.isTracking) }
+        acknowledge()
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         revealComments = false
         canvas.pressedID = nil
-        refresher.prepare()
+        if refreshes { refresher.prepare() }
     }
 
     func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>) {
-        guard refresher.release() else { return }
+        guard refreshes, refresher.release() else { return }
         startRefresh()
         targetContentOffset.pointee.y = -refresher.rest
     }
@@ -230,6 +249,8 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     /// Reloads the page for a pull to refresh, and tells whether it worked.
     func refresh() async -> Bool { true }
+    /// Forms hold what the member wrote, so they have nothing to reload.
+    var refreshes: Bool { true }
 
     private func startRefresh() {
         scrollView.contentInset.top = refresher.rest
@@ -242,7 +263,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     }
 
     override func accessibilityPerformMagicTap() -> Bool {
-        guard refresher.release(force: true) else { return false }
+        guard refreshes, refresher.release(force: true) else { return false }
         startRefresh()
         scrollView.setContentOffset(CGPoint(x: 0, y: -refresher.rest), animated: true)
         return true
@@ -391,7 +412,11 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     }
 
     func handleTap(id: String, pointPt: CGPoint) {
-        if id == "search" { toggleSearch() } else { page?.handleTap(id: id, pointPt: pointPt) }
+        switch id {
+        case "search": toggleSearch()
+        case "inbox": show(Self.inbox)
+        default: page?.handleTap(id: id, pointPt: pointPt)
+        }
     }
 
     /// Opens search in place: its page takes over without a push, and draws this one below until the bar has slid out.
@@ -438,7 +463,10 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         guard !touchedWhileGliding else { return }
         if touchedWhileSelecting || textHost.hasSelection { return textHost.clear() }
         let point = tap.location(in: canvas)
-        guard let id = region(point)?.id else { return }
+        guard let id = region(point)?.id else {
+            view.endEditing(true)
+            return
+        }
         highlight?.cancel()
         isFlashing = true
         canvas.pressedID = id
@@ -508,6 +536,11 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     // MARK: Links
 
+    /// Opens the unread replies if there are any, like the site.
+    private static var inbox: String {
+        if case .member(let account) = Session.shared.state, account.unread > 0 { "/replies?show=unread" } else { "/replies?show=comments" }
+    }
+
     static func item(_ id: Int) -> URL { Site.item(id) }
 
     fileprivate enum Route {
@@ -530,6 +563,12 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
             case "comments" where path.count == 1 && query.isEmpty: self = .page("/comments")
             case "communities" where path.count == 1 && query.isEmpty: self = .page("/communities")
             case "following" where path.count == 1 && query.isEmpty: self = .page("/following")
+            case "saved" where path.count == 1 && query.isEmpty: self = .page("/saved")
+            case "activity" where path.count == 1 && query.isEmpty: self = .page("/activity")
+            case "replies" where path.count == 1:
+                let show = query.first { $0.name == "show" }?.value ?? "all"
+                guard ["unread", "comments", "subscribed", "all"].contains(show) else { return nil }
+                self = .page("/replies?show=" + show + (query.contains { $0.name == "manage" } ? "&manage=1" : ""))
             case "search" where path.count == 1:
                 // Unlike URLComponents, the site's links write spaces as pluses.
                 let words = url.query(percentEncoded: true).flatMap { URLComponents(string: "?" + $0.replacing("+", with: "%20")) }?.queryItems?.first { $0.name == "q" }?.value
@@ -557,7 +596,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         case .thread(let id, let comment, let newest):
             guard !showInPlace(id, comment: comment, newest: newest) else { return }
             opening = Task { [weak self] in
-                let story = try? await Self.story(id)
+                let header = try? await Self.header(id), story = header?.story
                 guard let self, !Task.isCancelled, navigationController?.topViewController === self,
                       navigationController?.transitionCoordinator == nil, presentedViewController == nil else { return }
                 if let story {
@@ -595,7 +634,6 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
             } catch {
                 guard epoch == Session.shared.epoch else { return }
                 Session.shared.follow(name, !follow)
-                let toast = (navigationController as? Navigation)?.toast
                 if case ClientError.refused(let notice) = error { toast?.show(notice) } else { toast?.show("Please try again.") }
             }
         }
@@ -603,18 +641,24 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     @concurrent private static func viewer(_ data: Data) async throws -> Viewer { try MZParser.viewer(data) }
 
+    var toast: Toast? { (navigationController as? Navigation)?.toast }
+
+    /// Says why the site turned something down, or that it could not be reached.
+    func fail(_ error: any Error, unsure: String = "Connection interrupted. Please try again.") {
+        Haptics.fail(view)
+        switch error {
+        case ClientError.refused(let notice): toast?.show(notice)
+        case ClientError.status: toast?.show("Please try again.")
+        default: toast?.show(unsure)
+        }
+    }
+
     func logIn() { present(UINavigationController(rootViewController: LoginViewController()), animated: true) }
 
     func showAccount() {
         guard case .member(let account) = Session.shared.state else { return }
-        let sheet = UIAlertController(title: account.name, message: "\(account.balance) streetcred", preferredStyle: .actionSheet)
-        sheet.addAction(UIAlertAction(title: "Log Out", style: .destructive) { _ in Session.shared.logOut() })
-        sheet.addAction(UIAlertAction(title: "Cancel", style: .cancel))
-        sheet.popoverPresentationController?.sourceView = view
-        sheet.popoverPresentationController?.sourceRect = canvas.lastScene?.hitRegions.first { $0.id == "account" }?.rectPt ?? view.bounds
-        present(sheet, animated: true)
+        show("/u/" + account.name)
     }
-
 
     static func page(_ path: String) -> CanvasViewController {
         if path == "/communities" { return CommunitiesViewController() }
@@ -625,6 +669,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     private func show(_ path: String) {
         guard let navigationController else { return }
         if address == path { return scrollView.setContentOffset(.zero, animated: true) }
+        if let i = tabs?.paths.firstIndex(of: path) { return slide(to: i) }
         if (navigationController.viewControllers.first as? CanvasViewController)?.address == path {
             navigationController.popToRootViewController(animated: true)
         } else {
@@ -640,7 +685,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
             return
         }
         if let i = tabs?.paths.firstIndex(of: path) { return slide(to: i) }
-        func base(_ path: String?) -> Substring? { path?.split(separator: "?").first.flatMap { $0.hasPrefix("/s/") || $0.hasPrefix("/u/") ? $0 : nil } }
+        func base(_ path: String?) -> Substring? { path?.split(separator: "?").first.flatMap { $0.hasPrefix("/s/") || $0.hasPrefix("/u/") || $0 == "/replies" ? $0 : nil } }
         var stack = navigationController.viewControllers
         if let mine = base(address), mine == base(path) {
             stack[stack.count - 1] = Self.page(path)
@@ -655,7 +700,76 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
+        view.endEditing(true)
         Dropdown.open = nil
+    }
+
+    // MARK: Keyboard
+
+    /// How much of the page the keyboard covers.
+    private(set) var covered: CGFloat = 0
+
+    @objc private func keyboardMoved(_ note: Notification) {
+        guard isViewLoaded, let window = view.window, let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue else { return }
+        let local = view.convert(window.convert(frame, from: window.screen.coordinateSpace), from: window), isShown = note.name != UIResponder.keyboardWillHideNotification
+        covered = isShown ? max(0, view.bounds.maxY - local.minY) : 0
+        if insetsKeyboard { inset(max(0, covered - view.safeAreaInsets.bottom)) }
+        let duration = note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? TimeInterval ?? 0.25
+        let curve = note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt ?? 7
+        keyboardChanged(duration, [UIView.AnimationOptions(rawValue: curve << 16), .beginFromCurrentState, .overrideInheritedDuration, .overrideInheritedCurve])
+        if covered > 0 { revealCaret(animated: true) }
+        canvas.requestRender()
+    }
+
+    /// Whether the page makes room for the keyboard by scrolling further.
+    var insetsKeyboard: Bool { true }
+
+    /// UIKit would animate the fields to a new offset at once, ahead of what Metal draws. A scroll moves both.
+    private func inset(_ bottom: CGFloat) {
+        let offset = scrollView.contentOffset
+        UIView.performWithoutAnimation {
+            scrollView.contentInset.bottom = bottom
+            if scrollView.contentOffset != offset { scrollView.contentOffset = offset }
+        }
+        let limit = max(0, scrollView.contentSize.height + bottom - scrollView.bounds.height)
+        if offset.y > limit, !scrollView.isTracking { scrollView.setContentOffset(CGPoint(x: 0, y: limit), animated: true) }
+    }
+
+    /// The field being edited, and as much below it as should stay in view, in the scroll view's coordinates.
+    var typing: (field: TextArea, bottom: CGFloat)? { nil }
+
+    /// Puts a form's field on this page. Sibling pages share one form, which follows the page on screen.
+    func host(_ composer: Composer) {
+        guard composer.field.superview !== scrollView else { return }
+        composer.field.edited()
+        composer.changed = { [weak self] in self?.formChanged() }
+        host(composer.field)
+    }
+
+    func host(_ field: TextArea) {
+        scrollView.addSubview(field)
+        scrollView.keyboardDismissMode = .interactive
+        canvas.accessibleViews = scrollView.subviews.filter { $0 is TextArea }
+        field.moved = { [weak self] in
+            // The form grows first, so the caret is measured where it ends up.
+            self?.canvas.renderNow()
+            self?.revealCaret()
+        }
+    }
+
+    func formChanged() { canvas.requestRender() }
+
+    func keyboardChanged(_ duration: TimeInterval, _ options: UIView.AnimationOptions) {}
+
+    func revealCaret(animated: Bool = false) {
+        guard let (field, bottom) = typing, let caret = field.caret(in: scrollView), !scrollView.isTracking else { return }
+        let top = scrollView.contentOffset.y + view.safeAreaInsets.top + 8, floor = scrollView.contentOffset.y + view.bounds.height - max(covered, view.safeAreaInsets.bottom) - 8
+        var delta: CGFloat = 0
+        // A form that fits stays whole, with its buttons. Otherwise the caret leads.
+        let wanted = bottom - caret.minY < floor - top ? max(bottom, caret.maxY) : caret.maxY
+        if wanted > floor { delta = wanted - floor } else if caret.minY < top { delta = caret.minY - top }
+        guard abs(delta) > 1 else { return }
+        scrollView.setContentOffset(CGPoint(x: 0, y: max(0, scrollView.contentOffset.y + delta)), animated: animated || abs(delta) > 60)
     }
 
     override func viewDidDisappear(_ animated: Bool) {
@@ -666,12 +780,12 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     isolated deinit { opening?.cancel() }
 
-    @concurrent private static func story(_ id: Int) async throws -> Story? {
-        struct Found: Error { let story: Story? }
+    @concurrent static func header(_ id: Int) async throws -> ThreadHeader? {
+        struct Found: Error { let header: ThreadHeader }
         do {
-            try await MZClient().thread(id, isolation: nil) { if case .header(let header) = $0 { throw Found(story: header.story) } }
+            try await MZClient().thread(id, isolation: nil) { if case .header(let header) = $0 { throw Found(header: header) } }
         } catch let found as Found {
-            return found.story
+            return found.header
         }
         return nil
     }
@@ -689,11 +803,50 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     func safariViewControllerDidFinish(_ controller: SFSafariViewController) { Session.shared.opened() }
 
-    private func share(_ url: URL, from id: String) {
+    func share(_ url: URL, from id: String) {
         let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
         sheet.popoverPresentationController?.sourceView = view
         sheet.popoverPresentationController?.sourceRect = frame(of: id) ?? view.bounds
         present(sheet, animated: true)
+    }
+
+    // MARK: Replies
+
+    private var reading: Task<Void, Never>?
+    private var settles = ContinuousClock.now
+
+    /// Replies on screen that the member has not seen.
+    var unreadInView: [Int] { [] }
+
+    func read(_ ids: Set<Int>) {}
+
+    /// Lets quick scrolling settle before acknowledging what came into view.
+    func acknowledge(after delay: Duration = .milliseconds(750)) {
+        guard case .member(let account) = Session.shared.state, account.unread > 0 else { return }
+        settles = .now + delay
+        guard reading == nil else { return }
+        reading = Task { [weak self] in
+            while let settles = self?.settles, settles > .now { try? await Task.sleep(until: settles) }
+            guard let self else { return }
+            let settled = settles, hasMore = await markRead()
+            reading = nil
+            if hasMore || settles != settled { acknowledge(after: delay) }
+        }
+    }
+
+    /// Tells whether replies in view are still unread after a batch went through.
+    private func markRead() async -> Bool {
+        guard case .member(let account) = Session.shared.state, navigationController?.topViewController === self, UIApplication.shared.applicationState == .active else { return false }
+        let ids = Array(unreadInView.prefix(100)), epoch = Session.shared.epoch
+        guard !ids.isEmpty, let left = try? await MZClient().markRead(ids, csrf: account.csrf), epoch == Session.shared.epoch else { return false }
+        Session.shared.update(unread: left)
+        read(Set(ids))
+        return !unreadInView.isEmpty
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        acknowledge()
     }
 
     // MARK: Menus

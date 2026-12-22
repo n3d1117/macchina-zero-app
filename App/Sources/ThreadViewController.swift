@@ -6,6 +6,7 @@ final class ThreadViewController: CanvasViewController {
     private var story: Story
     private let comment: Int?
     private let newest: Bool
+    var storyID: Int { story.id }
     private var screen: ThreadScreen?
     override var subtitle: String? { story.author.name }
     private var producer: Task<Void, Never>?
@@ -72,6 +73,7 @@ final class ThreadViewController: CanvasViewController {
                 self?.canvas.requestRender()
             }
         }
+        screen.share = { [weak self] in self?.share($0, from: $1) }
         screen.sort = { [weak self] in self?.sort($0, jump: $1) }
         screen.vote = { [weak self] id, request, done in
             self?.vote(id, request) {
@@ -79,10 +81,81 @@ final class ThreadViewController: CanvasViewController {
                 self?.canvas.requestRender()
             }
         }
+        screen.host = { [weak self] in self?.host($0) }
+        screen.follow = { [weak self] in self?.follow($0) }
+        screen.retarget = { [weak self] in self?.relayout(Set($0)) }
+        screen.post = { [weak self] composer, anonymous in self?.post(composer, anonymous: anonymous) { self?.posted($0) } }
         if let comment { screen.jump(to: comment) }
         self.screen = screen
         page = screen
         load()
+    }
+
+    override var typing: (field: TextArea, bottom: CGFloat)? { screen?.typing }
+
+    override func formChanged() {
+        screen?.formChanged()
+        super.formChanged()
+    }
+
+    override var unreadInView: [Int] { screen?.unread(from: scrollView.contentOffset.y + view.safeAreaInsets.top, to: scrollView.contentOffset.y + view.bounds.height) ?? [] }
+
+    override func read(_ ids: Set<Int>) {
+        guard let screen else { return }
+        relayout(screen.comments(ids).map {
+            var comment = $0
+            comment.isUnread = false
+            return comment
+        })
+    }
+
+    /// The site lands on the new comment in the full thread.
+    private func posted(_ id: Int) {
+        announce(story: story.id)
+        guard !newest else { return sort(false, jump: id) }
+        Task {
+            screen?.closeReply()
+            if await refresh() { screen?.jump(to: id) }
+            canvas.requestRender()
+        }
+    }
+
+    override func postsChanged(_ story: Int, isStory: Bool) {
+        guard story == self.story.id, screen != nil else { return }
+        Task { _ = await refresh() }
+    }
+
+    private func follow(_ follow: Bool) {
+        guard let screen, !screen.isFollowing, case .member(let account) = Session.shared.state else { return }
+        Haptics.tap(view)
+        screen.isFollowing = true
+        Task {
+            do {
+                try await MZClient().subscribe(story: story.id, follow, csrf: account.csrf)
+                screen.isSubscribed = follow
+                (tabs?.loaded(newest ? 0 : 1) as? ThreadViewController)?.screen?.isSubscribed = follow
+                UIAccessibility.post(notification: .announcement, argument: follow ? "Subscribed" : "Unsubscribed")
+            } catch { fail(error) }
+            screen.isFollowing = false
+            canvas.requestRender()
+        }
+    }
+
+    private func relayout(_ ids: Set<Int>) {
+        guard let screen else { return }
+        relayout(screen.comments(ids).filter(\.isOwn))
+    }
+
+    private func relayout(_ comments: [Comment]) {
+        guard let screen, !comments.isEmpty else { return }
+        var layout = ThreadLayout(width: view.bounds.width, scale: traitCollection.displayScale, zoom: screen.zoom, now: Int(Date().timeIntervalSince1970))
+        layout.names = screen.names()
+        layout.target = screen.current
+        Task {
+            let (_, rows) = await Self.refit(ThreadScreen.Stale(body: nil, comments: comments, names: layout.names), layout)
+            screen.replace(body: nil, comments: rows)
+            canvas.requestRender()
+        }
     }
 
     override func showInPlace(_ id: Int, comment: Int?, newest: Bool) -> Bool {
@@ -118,6 +191,7 @@ final class ThreadViewController: CanvasViewController {
             while let screen = self?.screen, let stale = screen.stale() {
                 var layout = ThreadLayout(width: width, scale: scale, zoom: screen.zoom, now: now)
                 layout.names = stale.names
+                layout.target = screen.current
                 let (body, comments) = await Self.refit(stale, layout)
                 if Task.isCancelled { return }
                 screen.replace(body: body, comments: comments)
@@ -144,6 +218,7 @@ final class ThreadViewController: CanvasViewController {
         if let comment = revised.comment {
             var layout = ThreadLayout(width: width, scale: scale, zoom: zoom, now: now)
             layout.names = revised.names
+            layout.target = screen.current
             Task {
                 let (_, rows) = await Self.refit(ThreadScreen.Stale(body: nil, comments: [comment], names: revised.names), layout)
                 screen.replace(body: nil, comments: rows)
@@ -169,9 +244,10 @@ final class ThreadViewController: CanvasViewController {
         refitting?.cancel()
         refitting = nil
         let (stream, continuation) = AsyncStream.makeStream(of: ThreadBatch.self)
-        let id = story.id, newest = newest, width = view.bounds.width, scale = traitCollection.displayScale, zoom = Zoom(traitCollection), now = Int(Date().timeIntervalSince1970), epoch = Session.shared.epoch
-        producer = Task.detached { await Self.produce(id: id, newest: newest, width: width, scale: scale, zoom: zoom, now: now, epoch: epoch, into: continuation) }
+        let id = story.id, newest = newest, width = view.bounds.width, scale = traitCollection.displayScale, zoom = Zoom(traitCollection), now = Int(Date().timeIntervalSince1970), epoch = Session.shared.epoch, target = screen?.current
+        producer = Task.detached { await Self.produce(target: target, id: id, newest: newest, width: width, scale: scale, zoom: zoom, now: now, epoch: epoch, into: continuation) }
         consumer = Task { [weak self] in
+            defer { self?.acknowledge() }
             for await batch in stream {
                 guard let self, let screen, !Task.isCancelled else { return }
                 screen.receive(batch)
@@ -184,8 +260,8 @@ final class ThreadViewController: CanvasViewController {
     /// Fetches the whole thread first, so the old one stays up until the new one is in hand.
     override func refresh() async -> Bool {
         let (stream, continuation) = AsyncStream.makeStream(of: ThreadBatch.self)
-        let id = story.id, newest = newest, width = view.bounds.width, scale = traitCollection.displayScale, zoom = Zoom(traitCollection), now = Int(Date().timeIntervalSince1970), epoch = Session.shared.epoch
-        Task.detached { await Self.produce(id: id, newest: newest, width: width, scale: scale, zoom: zoom, now: now, epoch: epoch, into: continuation) }
+        let id = story.id, newest = newest, width = view.bounds.width, scale = traitCollection.displayScale, zoom = Zoom(traitCollection), now = Int(Date().timeIntervalSince1970), epoch = Session.shared.epoch, target = screen?.current
+        Task.detached { await Self.produce(target: target, id: id, newest: newest, width: width, scale: scale, zoom: zoom, now: now, epoch: epoch, into: continuation) }
         var batches: [ThreadBatch] = []
         for await batch in stream { batches.append(batch) }
         guard case .done = batches.last, let screen else { return false }
@@ -196,17 +272,21 @@ final class ThreadViewController: CanvasViewController {
         screen.reset()
         for batch in batches { screen.receive(batch) }
         if !batches.allSatisfy(screen.fits) { refit() }
+        acknowledge()
         canvas.requestRender()
         return true
     }
 
-    private nonisolated static func produce(id: Int, newest: Bool, width: CGFloat, scale: CGFloat, zoom: Zoom, now: Int, epoch: Int, into continuation: AsyncStream<ThreadBatch>.Continuation) async {
+    private nonisolated static func produce(target: Int?, id: Int, newest: Bool, width: CGFloat, scale: CGFloat, zoom: Zoom, now: Int, epoch: Int, into continuation: AsyncStream<ThreadBatch>.Continuation) async {
         var layout = ThreadLayout(width: width, scale: scale, zoom: zoom, now: now)
+        layout.target = target
         do {
             try await MZClient().thread(id, newest: newest, isolation: nil) { update in
                 switch update {
                 case .header(let header):
                     if let story = header.story { continuation.yield(.lead(StoryRow(story, width: width, scale: scale, zoom: zoom, now: now, lead: true))) }
+                    continuation.yield(.discussion(header))
+                    Task { @MainActor in Session.shared.isLimited = header.isLimited }
                     continuation.yield(.body(layout.body(header.markdown), count: header.commentCount))
                     if let info = header.info { continuation.yield(.banner(Banner(info, width: width, zoom: zoom))) }
                 case .comments(let comments):

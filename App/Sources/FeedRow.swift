@@ -15,6 +15,26 @@ nonisolated struct FeedRow {
     enum Body {
         case story(StoryRow)
         case comment(CommentLayout)
+        case subscription(SubscriptionRow)
+    }
+
+    /// Where a reply sits in the inbox's branches.
+    struct Place {
+        var isFirst = false
+        var isLast = true
+        var parent: String?
+    }
+
+    typealias Entry = (item: FeedItem, place: Place)
+
+    static func entries(_ items: [FeedItem]) -> [Entry] {
+        func depth(_ i: Int) -> Int { if i < items.count, case .comment(let c) = items[i] { c.depth } else { 0 } }
+        var names: [Int: String] = [:]
+        return items.indices.map { i in
+            guard case .comment(let c) = items[i] else { return (items[i], Place()) }
+            names[c.id] = c.author?.name
+            return (items[i], Place(isFirst: c.depth > 0 && depth(i - 1) < c.depth, isLast: depth(i + 1) == 0, parent: c.parentID.flatMap { names[$0] }))
+        }
     }
 
     let body: Body
@@ -28,12 +48,26 @@ nonisolated struct FeedRow {
     let label: String
     private(set) var source = Ink()
     private(set) var commentTop: CGFloat = 0
+    private(set) var place = Place()
+    private(set) var more: CGRect?
 
     var item: FeedItem {
         switch body {
         case .story(let row): .story(row.story)
         case .comment(let row): .comment(row.comment)
+        case .subscription(let row): .subscription(row.subscription)
         }
+    }
+
+    init(_ row: SubscriptionRow) {
+        body = .subscription(row)
+        key = row.subscription.id
+        zoom = row.zoom
+        height = row.height
+        avatar = nil
+        label = row.subscription.title
+        glyphs = row.ink.texts
+        symbols = []
     }
 
     init(_ row: StoryRow) {
@@ -51,8 +85,9 @@ nonisolated struct FeedRow {
         symbols = []
     }
 
-    init(_ row: CommentLayout) {
+    init(_ row: CommentLayout, _ place: Place = Place()) {
         var row = row
+        self.place = place
         portrait = row.portrait
         row.portrait = nil
         body = .comment(row)
@@ -66,8 +101,14 @@ nonisolated struct FeedRow {
                       tone: .active, size: 13, leading: 19.5)
         }
         self.source = flow.ink
-        commentTop = flow.y + 8
-        height = commentTop + row.height(collapsed: false) + 7
+        commentTop = row.depth > 0 ? place.isFirst ? 8 : 14 : flow.y + 8
+        var end = commentTop + row.height(collapsed: false)
+        if let more = row.comment.more {
+            let left = 3 + row.zoom.icon(40), size = row.zoom(13)
+            self.more = CGRect(x: left, y: end + 6, width: Fonts.width(more, .medium, size), height: size * 1.5)
+            end += size * 1.5 + 9
+        }
+        height = end + (place.isLast ? 7 : 0)
         label = [row.comment.source.map { "On \($0.title)" }, row.label, row.body.plain.trimmingCharacters(in: .whitespacesAndNewlines),
                  row.reactions.isEmpty ? nil : row.reactionsLabel]
             .compactMap(\.self).joined(separator: ". ")
@@ -86,7 +127,7 @@ nonisolated struct ProfileHeader {
         var current: Bool
     }
 
-    let profile: Profile
+    let profile: Profile?
     let zoom: Zoom
     let avatar: String?
     var portrait: (source: Avatar, image: CGImage?)?
@@ -96,10 +137,52 @@ nonisolated struct ProfileHeader {
     private(set) var bar: CGFloat = 0
     private(set) var bio: CGRect?
     private(set) var tabs: [Tab] = []
+    private(set) var trailing: Tab?
     private(set) var height: CGFloat = 0
     let label: String
 
     var side: CGFloat { zoom.icon(48) }
+
+    /// The title bar of the member's own lists.
+    init?(path: String, width: CGFloat, zoom: Zoom) {
+        let base = path.split(separator: "?").first.map(String.init) ?? path, title: String
+        switch base {
+        case "/saved": title = "Saved"
+        case "/activity": title = "Your posts"
+        case "/replies": title = "Replies"
+        default: return nil
+        }
+        (profile, avatar, label, self.zoom) = (nil, nil, title, zoom)
+        let size = zoom(17), line = zoom(22.1), small = zoom.bar(13), row = zoom.bar(19.5), font = Fonts.font(.bold, size)
+        ink.texts.append(StoryRow.Text(string: title, x: 14, baseline: 17 + line / 2 + (CTFontGetAscent(font) - CTFontGetDescent(font)) / 2, role: .bold, size: size, tone: .ink))
+        var y = 17 + line
+        if base == "/replies" {
+            let managing = path.hasSuffix("&manage=1"), current = managing ? "/replies?show=subscribed" : path
+            if current == "/replies?show=subscribed" {
+                let (name, target) = managing ? ("Back to replies", current) : ("Manage subscriptions", current + "&manage=1"), w = Fonts.width(name, .regular, small)
+                trailing = Tab(title: name, path: target, rect: CGRect(x: width - 20 - w, y: 17 + line / 2 - 17, width: w + 12, height: 34),
+                               line: CGRect(x: width - 14 - w, y: 0, width: w, height: 0), middle: 17 + line / 2, current: false)
+            }
+            y += 12
+            var x: CGFloat = 14
+            for (name, show) in [("Unread", "unread"), ("My comments", "comments"), ("Subscribed", "subscribed"), ("All replies", "all")] {
+                let bold = Fonts.width(name, .semibold, small), w = max(bold, Fonts.width(name, .regular, small))
+                if x + w > width - 8 {
+                    x = 14
+                    y += row + 12
+                }
+                let target = "/replies?show=" + show, middle = y + row / 2
+                tabs.append(Tab(title: name, path: target, rect: CGRect(x: x - 5, y: middle - 18, width: w + 10, height: 36),
+                                line: CGRect(x: x, y: middle + zoom.bar(5) + 4, width: bold, height: 1), middle: middle, current: target == current))
+                x += w + 10
+            }
+            y += row
+        }
+        height = y + 18
+        tabSize = small
+    }
+
+    private(set) var tabSize: CGFloat = 0
 
     init(_ profile: Profile, path: String, width: CGFloat, scale: CGFloat, zoom: Zoom) {
         self.profile = profile
@@ -215,15 +298,48 @@ nonisolated struct ProfileHeader {
         }
         ink = flow.ink
         height = tabsTop + 34 + line + 1
+        tabSize = size
     }
 
     var glyphs: [StoryRow.Text] {
-        ink.texts + tabs.flatMap { tab in [FontRole.regular, .semibold].map { StoryRow.Text(string: tab.title, x: 0, baseline: 0, role: $0, size: zoom.bar(14), tone: .ink) } }
+        ink.texts + tabs.flatMap { tab in [FontRole.regular, .semibold].map { StoryRow.Text(string: tab.title, x: 0, baseline: 0, role: $0, size: tabSize, tone: .ink) } }
     }
 
     func showing(_ path: String) -> Self {
         var header = self
         for i in header.tabs.indices { header.tabs[i].current = header.tabs[i].path == path }
         return header
+    }
+}
+
+nonisolated struct SubscriptionRow {
+    let subscription: Subscription
+    let zoom: Zoom
+    private(set) var ink = Ink()
+    let title, unsubscribe: CGRect
+    let height: CGFloat
+
+    init(_ subscription: Subscription, width: CGFloat, zoom: Zoom) {
+        (self.subscription, self.zoom) = (subscription, zoom)
+        let button = Fonts.width("Unsubscribe", .regular, zoom(14))
+        var flow = Flow(zoom)
+        flow.y = 14
+        flow.line([Markdown.Span(text: subscription.title)], x: 14, width: width - 28 - 16 - button, tone: subscription.target == nil ? .ink : .active,
+                  role: subscription.target == nil ? .regular : .semibold, size: 14, leading: 21)
+        ink = flow.ink
+        height = flow.y + 15
+        title = CGRect(x: 14, y: 14, width: width - 28 - 16 - button, height: flow.y - 14)
+        unsubscribe = CGRect(x: width - 14 - button, y: 0, width: button, height: flow.y + 14)
+    }
+}
+
+nonisolated extension Ink {
+    /// Centers each line in a row of this width.
+    mutating func center(in width: CGFloat) {
+        for line in lines {
+            let shift = (width - line.width) / 2 - line.minX
+            for i in texts.indices where texts[i].baseline > line.minY && texts[i].baseline < line.maxY { texts[i].x += shift }
+            for i in links.indices where links[i].rect.midY > line.minY && links[i].rect.midY < line.maxY { links[i].rect.origin.x += shift }
+        }
     }
 }

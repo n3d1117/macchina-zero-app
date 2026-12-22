@@ -20,6 +20,7 @@ struct Theme {
     static let nightText = Color(0xe5e3fc)
     static let mint = Color(0x8ce4bb)
     static let sun = Color(0xffdc76)
+    static let unread = Color(0xff983d)
     static let sunShadow = Color(0x0e0c29)
     static let banner = Color(0x332e6b)
     static let bannerLine = Color(0x514d82)

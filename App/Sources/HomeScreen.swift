@@ -32,7 +32,15 @@ final class HomeScreen: CanvasPage {
     var tab: (String) -> Void = { _ in }
     var logIn: () -> Void = {}
     var showAccount: () -> Void = {}
+    /// The member's own profile.
+    private let isAccount: Bool
+    var logOut: () -> Void = {}
     var vote: (Int, Votes.Request, @escaping () -> Void) -> Void = { _, _, _ in }
+    var share: (URL, String) -> Void = { _, _ in }
+    var unsubscribe: (Int) -> Void = { _ in }
+    var host: (Composer) -> Void = { _ in }
+    var post: (Composer, Bool) -> Void = { _, _ in }
+    private(set) var reply: Composer?
     /// The row key whose reaction panel is open.
     private var picking: Int? { didSet { if picking != oldValue { choosing = nil } } }
     /// The reaction sent from the open panel, lit until the site answers.
@@ -91,23 +99,27 @@ final class HomeScreen: CanvasPage {
         community = name.map { ($0, Wordmark.runs($0)) }
         tabs = name.map { ["/s/\($0)", "/s/\($0)?show=new", "/s/\($0)?show=comments", "/communities"] } ?? ["/", "/new", "/comments", "/communities"]
         selectedTab = tabs.firstIndex(of: path) ?? (path == "/following" ? 3 : nil)
-        contentHeight = Pen.toolbarHeight(community: name != nil, tabs: !path.hasPrefix("/u/"))
+        isAccount = if case .member(let account) = Session.shared.state { base == "/u/" + account.name } else { false }
+        contentHeight = Pen.toolbarHeight(community: name != nil, tabs: !path.hasPrefix("/u/") || isAccount)
         atlas.tracking[.semibold] = StoryRow.titleTracking
     }
 
-    private var toolbarHeight: CGFloat { search?.height ?? Pen.toolbarHeight(community: community != nil, tabs: !isProfile) }
+    private var toolbarHeight: CGFloat { search?.height ?? Pen.toolbarHeight(community: community != nil, tabs: !isProfile || isAccount) }
     private var isProfile: Bool { path.hasPrefix("/u/") }
     private var headerHeight: CGFloat { toolbarHeight + (profile?.height ?? 0) }
     private var show: String? { URLComponents(string: path)?.queryItems?.first { $0.name == "show" }?.value }
 
-    @concurrent static func layout(_ items: [FeedItem], profile: Profile?, stories: [CommunityStory] = [], path: String, width: CGFloat, scale: CGFloat, zoom: Zoom) async -> (rows: [FeedRow], profile: ProfileHeader?, band: HomeCommunities?) {
+    @concurrent static func layout(_ items: [FeedRow.Entry], profile: Profile?, stories: [CommunityStory] = [], path: String, width: CGFloat, scale: CGFloat, zoom: Zoom) async -> (rows: [FeedRow], profile: ProfileHeader?, band: HomeCommunities?) {
         let now = Int(Date().timeIntervalSince1970)
         var thread = ThreadLayout(width: width, scale: scale, zoom: zoom, now: now)
-        let rows = items.map { item in
+        thread.inbox = path.hasPrefix("/replies")
+        let rows = items.map { item, place in
             switch item {
-            case .story(let story): FeedRow(StoryRow(story, width: width, scale: scale, zoom: zoom, now: now))
-            case .comment(let comment): FeedRow(thread.comments([comment])[0])
-            case .subscription: preconditionFailure("No page lists subscriptions yet")
+            case .story(let story): return FeedRow(StoryRow(story, width: width, scale: scale, zoom: zoom, now: now))
+            case .comment(let comment):
+                if let parent = comment.parentID, let name = place.parent { thread.names[parent] = name }
+                return FeedRow(thread.comments([comment])[0], place)
+            case .subscription(let subscription): return FeedRow(SubscriptionRow(subscription, width: width, zoom: zoom))
             }
         }
         let band = path == "/" ? HomeCommunities(stories, width: width, zoom: zoom, now: now) : nil
@@ -116,10 +128,10 @@ final class HomeScreen: CanvasPage {
 
     @concurrent static func banner(_ info: CommunityInfo?, width: CGFloat, zoom: Zoom) async -> Banner? { info.map { Banner($0, width: width, zoom: zoom) } }
 
-    func stale(_ zoom: Zoom) -> (items: [FeedItem], profile: Profile?, stories: [CommunityStory]) {
+    func stale(_ zoom: Zoom) -> (items: [FeedRow.Entry], profile: Profile?, stories: [CommunityStory]) {
         let header = incomingProfile ?? profile
         let section = incomingBand ?? (staging == nil ? band : nil)
-        return ((rows.map(\.row) + (staging ?? []).map(\.row) + incoming).filter { $0.zoom != zoom }.map(\.item), header.flatMap { $0.zoom == zoom ? nil : $0.profile },
+        return ((rows.map(\.row) + (staging ?? []).map(\.row) + incoming).filter { $0.zoom != zoom }.map { ($0.item, $0.place) }, header.flatMap { $0.zoom == zoom ? nil : $0.profile },
                 section?.zoom == zoom ? [] : section?.stories ?? [])
     }
 
@@ -167,6 +179,49 @@ final class HomeScreen: CanvasPage {
     }
 
     var profileHeader: ProfileHeader? { incomingProfile ?? profile }
+
+    /// Titles the member's own lists before their first row arrives.
+    func title(width: CGFloat) {
+        guard let header = ProfileHeader(path: path, width: width, zoom: zoom) else { return }
+        self.width = width
+        if rows.isEmpty { profile = header } else { replace([], profile: header) }
+        contentHeight = bottom
+    }
+
+    private var width: CGFloat = 0
+    private var isTitled: Bool { profile?.profile == nil && profile != nil }
+    private var note: (path: String, zoom: Zoom, ink: Ink, height: CGFloat)?
+
+    /// What the site says when one of those lists is empty.
+    private var emptyNote: (ink: Ink, height: CGFloat)? {
+        guard isTitled, message != nil, !pagingFailed else { return nil }
+        if let note, note.path == path, note.zoom == zoom { return (note.ink, note.height) }
+        func link(_ text: String, _ show: String) -> Markdown.Span { Markdown.Span(text: text, link: URL(string: "/replies?show=" + show, relativeTo: MZClient.site)) }
+        let spans: [Markdown.Span] = switch path {
+        case "/saved": [Markdown.Span(text: "No bookmarks yet. Use the bookmark beside a story or comment to save it here.")]
+        case "/activity": [Markdown.Span(text: "You haven’t posted yet.")]
+        case "/replies?show=unread": [Markdown.Span(text: "You’re caught up. "), link("See my comments", "comments")]
+        case "/replies?show=comments": [Markdown.Span(text: "You haven’t commented yet. "), link("See replies to your stories", "all")]
+        case "/replies?show=subscribed": [Markdown.Span(text: "New top-level comments on posts you subscribe to will appear here.")]
+        case "/replies?show=subscribed&manage=1":
+            [Markdown.Span(text: "You’re not subscribed to any posts. Choose "), Markdown.Span(text: "Subscribe", style: .bold), Markdown.Span(text: " above a post’s comments.")]
+        default: [Markdown.Span(text: "Replies to your stories, comments and subscribed posts will appear here.")]
+        }
+        var flow = Flow(zoom)
+        flow.y = 56
+        flow.line(spans, x: 24, width: width - 48, tone: .muted, size: 16)
+        flow.ink.center(in: width)
+        note = (path, zoom, flow.ink, flow.y + 56)
+        return (flow.ink, flow.y + 56)
+    }
+
+    /// Replies the member has not seen, among the rows in this stretch of the page, or all of them.
+    func unread(from top: CGFloat = 0, to bottom: CGFloat = .infinity) -> [Int] {
+        rows.indices.compactMap { i in
+            guard case .comment(let c) = rows[i].row.item, c.isUnread, case let y = rowTop(i) + push + inset, y < bottom, y + rows[i].row.height > top else { return nil }
+            return c.id
+        }
+    }
 
     /// A sibling tab takes the same header, so it is ready, and sized alike, before the first slide frame.
     func show(_ path: String, profile header: ProfileHeader) {
@@ -295,9 +350,50 @@ final class HomeScreen: CanvasPage {
         return closed + (band.height - closed) * min(1, max(0, foldSpring.value))
     }
 
-    private func rowTop(_ i: Int) -> CGFloat { rows[i].y + (i >= firstPageEnd ? bandHeight : 0) }
+    private func rowTop(_ i: Int) -> CGFloat { rows[i].y + (i >= firstPageEnd ? bandHeight : 0) + (replyRow.map { i > $0 } == true ? replyHeight : 0) }
+    private func rowHeight(_ i: Int) -> CGFloat { rows[i].row.height + (i == replyRow ? replyHeight : 0) }
+
+    // MARK: Replying
+
+    private var replyRow: Int?
+    private var replyHeight: CGFloat = 0
+
+    private func placeForm() {
+        guard let reply else { return }
+        replyRow = rows.firstIndex { $0.row.key == -reply.parent - 1 }
+        guard let i = replyRow, case .comment(let c) = rows[i].row.body else {
+            reply.field.isHidden = true
+            return replyHeight = 0
+        }
+        let width = c.right - c.contentX
+        replyHeight = reply.height(width, c.zoom) + 12
+        guard scrollView.window != nil else { return }
+        host(reply)
+        reply.place(at: CGPoint(x: c.contentX, y: inset + push + rowTop(i) + rows[i].row.commentTop + c.height(collapsed: false) + 12), width: width, zoom: c.zoom, isHidden: Dropdown.open != nil)
+    }
+
+    var typing: (field: TextArea, bottom: CGFloat)? {
+        guard let reply, reply.field.isFirstResponder, case let width = reply.field.frame.width else { return nil }
+        return (reply.field, reply.field.frame.minY + reply.height(width, zoom) - reply.layout(width, zoom).field.minY)
+    }
+
+    private func openReply(_ comment: Comment) {
+        guard let root = comment.root ?? comment.storyID else { return }
+        if reply?.parent != comment.id {
+            closeReply()
+            reply = Composer(root: root, parent: comment.id)
+        }
+        placeForm()
+        reply?.field.becomeFirstResponder()
+    }
+
+    func closeReply() {
+        reply?.field.removeFromSuperview()
+        (reply, replyRow, replyHeight) = (nil, nil, 0)
+    }
+
     private var bandTop: CGFloat { firstPageEnd < rows.count ? rows[firstPageEnd].y : rowsBottom }
-    private var bottom: CGFloat { rowsBottom + bandHeight }
+    private var bottom: CGFloat { rowsBottom + bandHeight + replyHeight }
     private var rowsBottom: CGFloat { rows.last.map { $0.y + $0.row.height } ?? headerHeight }
 
     var isEmpty: Bool { rows.isEmpty && band == nil && incoming.isEmpty && staging == nil }
@@ -325,8 +421,9 @@ final class HomeScreen: CanvasPage {
         let wasPreparing = !incoming.isEmpty || incomingProfile != nil || incomingBand != nil || staging != nil
         prepareRows()
         let sliding = search?.step(dt, width: viewportPt.width, inset: safeArea.top, scrolled: scrollView.contentOffset.y, zoom: zoom) ?? false
-        let messageRoom: CGFloat = message != nil ? 160 : showsAnswer ? search?.messageHeight(viewportPt.width) ?? 0 : 0
+        let messageRoom: CGFloat = message != nil ? emptyNote?.height ?? 160 : showsAnswer ? search?.messageHeight(viewportPt.width) ?? 0 : 0
         foldSpring.target = folded ? 0 : 1
+        placeForm()
         let springing = spring.step(dt), folding = foldSpring.step(dt)
         contentHeight = bottom + (next == nil || rows.isEmpty ? 0 : Self.pagerHeight)
         let size = CGSize(width: viewportPt.width, height: safeArea.top + contentHeight + push + messageRoom + safeArea.bottom)
@@ -402,6 +499,20 @@ final class HomeScreen: CanvasPage {
         if let search, !search.isOpen || search.tap(id) { return }
         if Dropdown.tap(id, go: tab) { return }
         let parts = id.split(separator: ".")
+        if parts.count == 2, parts[0] == "reply", let reply, let action = ["named", "anonymous", "help", "cancel", "area"].first(where: { $0 == parts[1] }) {
+            switch action {
+            case "named": post(reply, false)
+            case "anonymous": post(reply, true)
+            case "help": reply.toggleHelp()
+            case "cancel": closeReply()
+            default: reply.field.resignFirstResponder()
+            }
+            return
+        }
+        if let field = typing?.field {
+            field.resignFirstResponder()
+            if parts.first == "row" { return }
+        }
         let shown = tip?.key ?? picking
         if !["react", "pick", "picker"].contains(parts.first) { picking = nil }
         tip = nil
@@ -419,6 +530,21 @@ final class HomeScreen: CanvasPage {
             case .comment(let comment): vote(comment.id, .arrow(up: up, comment.ballot), {})
             case .subscription: break
             }
+            return
+        case "save":
+            guard let i = parts.last.flatMap({ Int($0) }), i < rows.count else { return }
+            switch rows[i].row.item {
+            case .story(let story): vote(story.id, .save, {})
+            case .comment(let comment): vote(comment.id, .save, {})
+            case .subscription: break
+            }
+            return
+        case "reply":
+            guard let i = parts.last.flatMap({ Int($0) }), i < rows.count, case .comment(let comment) = rows[i].row.item else { return }
+            if case .guest = Session.shared.state { logIn() } else { openReply(comment) }
+            return
+        case "unsubscribe":
+            if let i = parts.last.flatMap({ Int($0) }), i < rows.count, case .subscription(let row) = rows[i].row.body { unsubscribe(row.subscription.id) }
             return
         case "react":
             guard let i = parts.last.flatMap({ Int($0) }), i < rows.count else { return }
@@ -438,6 +564,9 @@ final class HomeScreen: CanvasPage {
         switch id {
         case "login": return logIn()
         case "account": return showAccount()
+        case "account.saved": return go(MZClient.site.appending(path: "saved"))
+        case "account.posts": return go(MZClient.site.appending(path: "activity"))
+        case "account.logout": return logOut()
         case "community": return tab(tabs[0])
         case "homeFold":
             folded.toggle()
@@ -456,6 +585,7 @@ final class HomeScreen: CanvasPage {
         }
         if let n = index(id, "tab"), n < tabs.count { return tab(tabs[n]) }
         if let n = index(id, "ptab"), let profile, n < profile.tabs.count { return tab(profile.tabs[n].path) }
+        if id == "trailing", let target = profile?.trailing?.path { return tab(target) }
         if let n = index(id, "founder"), let banner, n < banner.founders.count { return go(Site.profile(banner.founders[n].founder.name)) }
         if let url = links[id] { return go(url) }
         guard let i = index(id, "row"), i < rows.count else { return }
@@ -464,18 +594,20 @@ final class HomeScreen: CanvasPage {
             selected = rows[i].row.key
             reselect()
         case .comment(let row):
-            guard row.comment.source?.storyID != nil else { return }
+            guard row.comment.storyID != nil else { return }
+        case .subscription: return
         }
         open(rows[i].row.item)
     }
 
     /// The items a vote changed, ready for a fresh layout.
-    func revised(_ id: Int, _ result: VoteResult) -> [FeedItem] {
-        (rows.map(\.row) + incoming).compactMap { row in
-            switch row.item {
+    func revised(_ id: Int, _ result: VoteResult) -> [FeedRow.Entry] {
+        revised { item in
+            switch item {
             case .story(var story) where story.id == id:
                 story.score = result.score
                 story.ballot = result.ballot
+                story.isSaved = result.isSaved ?? story.isSaved
                 return .story(story)
             case .comment(var comment) where comment.id == id:
                 comment.apply(result)
@@ -485,18 +617,34 @@ final class HomeScreen: CanvasPage {
         }
     }
 
+    func read(_ ids: Set<Int>) -> [FeedRow.Entry] {
+        revised { item in
+            guard case .comment(var comment) = item, ids.contains(comment.id), comment.isUnread else { return nil }
+            comment.isUnread = false
+            return .comment(comment)
+        }
+    }
+
+    private func revised(_ change: (FeedItem) -> FeedItem?) -> [FeedRow.Entry] {
+        (rows.map(\.row) + (staging ?? []).map(\.row) + incoming).compactMap { row in change(row.item).map { ($0, row.place) } }
+    }
+
+    private func save(_ i: Int, _ isSaved: Bool) -> Menu.Item { .tap("save.\(i)", title: isSaved ? "Remove Bookmark" : "Save", symbol: isSaved ? "bookmark.slash" : "bookmark") }
+
     func menu(for id: String) -> Menu? {
         if let url = links[id] { return Menu(items: [.opener(id, url), .copyLink(url), .share(url)]) }
         guard let i = index(id, "row"), i < rows.count else { return nil }
         switch rows[i].row.body {
         case .story(let row):
             let story = row.story, link = Site.item(story.id)
-            return Menu(items: [.open] + (story.url.flatMap(URL.init(string:)).map { [.browse($0)] } ?? []) + [.copyLink(link), .share(link)])
+            return Menu(items: [.open] + (story.url.flatMap(URL.init(string:)).map { [.browse($0)] } ?? []) + [save(i, story.isSaved)] + [.copyLink(link), .share(link)])
         case .comment(let row):
             let text: [Menu.Item] = row.live ? [.copyText(row.body.plain.trimmingCharacters(in: .whitespacesAndNewlines))] : []
-            let link = row.comment.source?.storyID.map { Site.comment(row.id, story: $0) }
+            let link = row.comment.storyID.map { Site.comment(row.id, story: $0) }
             guard let link else { return text.isEmpty ? nil : Menu(items: text) }
-            return Menu(items: [.open] + text + [.copyLink(link), .share(link)])
+            return Menu(items: [.open] + text + (row.live ? (row.comment.canReply ? [.tap("reply.\(i)", title: "Reply", symbol: "arrowshape.turn.up.left")] : [])
+                + [save(i, row.comment.isSaved)] : []) + [.copyLink(link), .share(link)])
+        case .subscription: return nil
         }
     }
 
@@ -528,7 +676,7 @@ final class HomeScreen: CanvasPage {
         for i in firstVisible(at: -top - pen.margin)..<rows.count {
             let y = rowTop(i), row = rows[i].row
             if y + top > viewportPt.height + pen.margin { break }
-            let rect = CGRect(x: 0, y: y + top, width: width, height: row.height), id = "row.\(i)"
+            let rect = CGRect(x: 0, y: y + top, width: width, height: rowHeight(i)), id = "row.\(i)"
             switch row.body {
             case .story(let story):
                 let isVisited = Visited.contains(story.id), author = story.story.author
@@ -538,8 +686,17 @@ final class HomeScreen: CanvasPage {
                 if let rect = story.tag, let name = story.story.community { link("tag.\(i)", Site.community(name), rect.offsetBy(dx: 0, dy: y + top), label: "/" + name, pen) }
             case .comment(let comment):
                 draw(comment, row, i, pen, width, y + top)
-                let opens = comment.comment.source?.storyID != nil
+                let opens = comment.comment.storyID != nil
                 pen.hit(id, rect, role: opens ? .button : .staticText, label: row.label, isInteractive: opens, radius: 0)
+            case .subscription(let subscription):
+                pen.ink(subscription.ink, dy: y + top)
+                pen.fill(CGRect(x: 0, y: rect.maxY - 1, width: width, height: 1), pen.theme.line)
+                if let target = subscription.subscription.target {
+                    link("title.\(i)", Site.item(target), subscription.title.offsetBy(dx: 0, dy: y + top), label: row.label, pen)
+                }
+                let button = subscription.unsubscribe.offsetBy(dx: 0, dy: y + top)
+                pen.text("Unsubscribe", x: button.minX, middle: button.midY, .regular, zoom(14), pen.theme.active)
+                pen.hit("unsubscribe.\(i)", button.insetBy(dx: -8, dy: 0), label: "Unsubscribe from " + row.label, z: 1, radius: 4)
             }
             if row.key == selected, pressedID != id { pen.highlight(rect, strength: Float(strength)) }
         }
@@ -557,7 +714,11 @@ final class HomeScreen: CanvasPage {
                     label: pagingFailed ? "Retry loading more" : "Load more", radius: 0)
         }
         if let search, showsAnswer { search.drawMessage(pen, width: width, y: top + headerHeight) }
-        if let message {
+        if let note = emptyNote {
+            pen.ink(note.ink, dy: top + contentHeight)
+            pen.hit("note", CGRect(x: 0, y: top + contentHeight, width: width, height: note.height), role: .staticText, label: note.ink.plain, z: -1, isInteractive: false)
+            for item in note.ink.links { link("note.\(item.id)", item.url, item.rect.offsetBy(dx: 0, dy: top + contentHeight), label: item.label, pen) }
+        } else if let message {
             let rect = CGRect(x: 0, y: top + contentHeight, width: width, height: 160)
             pen.hit("retry", rect, role: pagingFailed ? .button : .staticText, label: message, isInteractive: pagingFailed)
             let size = zoom.bar(15), w = atlas.measureWidth(text: message, role: .monoMedium, sizePt: size)
@@ -570,7 +731,7 @@ final class HomeScreen: CanvasPage {
 
     private var showsAnswer: Bool { search != nil && message == nil && rows.isEmpty && incoming.isEmpty && staging == nil }
 
-    var toolbar: Toolbar { Toolbar(selected: selectedTab.map(CGFloat.init), community: community, banner: bannerState, showsTabs: !isProfile) }
+    var toolbar: Toolbar { Toolbar(selected: selectedTab.map(CGFloat.init), community: community, banner: bannerState, showsTabs: !isProfile || isAccount, isAccount: isAccount, showsInbox: !path.hasPrefix("/replies")) }
     var chromeHeight: CGFloat { toolbarHeight + push }
     var chromeReach: CGFloat { max(headerHeight, toolbarHeight + 30) + push }
     var chromeBottom: CGFloat { headerHeight + push }
@@ -607,7 +768,7 @@ final class HomeScreen: CanvasPage {
         var low = 0, high = rows.count
         while low < high {
             let middle = (low + high) / 2
-            if rowTop(middle) + rows[middle].row.height <= offset { low = middle + 1 } else { high = middle }
+            if rowTop(middle) + rowHeight(middle) <= offset { low = middle + 1 } else { high = middle }
         }
         return low
     }
@@ -615,18 +776,22 @@ final class HomeScreen: CanvasPage {
     private func draw(_ header: ProfileHeader, _ pen: Pen, _ width: CGFloat, _ y: CGFloat, tab: CGFloat? = nil) {
         let theme = pen.theme, zoom = header.zoom
         pen.fill(CGRect(x: 0, y: y, width: width, height: header.height - 1), theme.tint)
-        pen.fill(CGRect(x: 0, y: y + header.bar, width: width, height: 1), theme.line)
+        if header.profile != nil { pen.fill(CGRect(x: 0, y: y + header.bar, width: width, height: 1), theme.line) }
         pen.fill(CGRect(x: 0, y: y + header.height - 1, width: width, height: 1), theme.line)
         if let avatar = header.avatar { pen.image(avatar, header.side, at: CGPoint(x: 14 + header.side / 2, y: y + 17 + header.side / 2)) }
         pen.ink(header.ink, dy: y)
         if let coin = header.coin { pen.image("coin", zoom.icon(16), at: CGPoint(x: coin.x, y: y + coin.y)) }
         if let external = header.external { pen.icon(.external, zoom.icon(16), at: CGPoint(x: external.x, y: y + external.y), theme.active) }
         if let selected = tab ?? header.tabs.firstIndex(where: \.current).map(CGFloat.init) {
-            pen.tabs(header.tabs.map { ($0.title, $0.line.minX, y + $0.middle) }, .semibold, zoom.bar(14), current: header.tabs.firstIndex(where: \.current), selected: selected)
+            pen.tabs(header.tabs.map { ($0.title, $0.line.minX, y + $0.middle) }, .semibold, header.tabSize, current: header.tabs.firstIndex(where: \.current), selected: selected)
             if let line = Pen.slide(header.tabs.map(\.line), to: selected) { pen.fill(line.offsetBy(dx: 0, dy: y), theme.ink) }
         }
-        pen.hit("profile", CGRect(x: 0, y: y, width: width, height: header.bar), role: .heading, label: header.label, isInteractive: false)
-        if let bio = header.bio, let text = header.profile.bio { pen.hit("bio", bio.offsetBy(dx: 0, dy: y), role: .staticText, label: text, isInteractive: false) }
+        if let link = header.trailing {
+            pen.text(link.title, x: link.line.minX, middle: y + link.middle, .regular, header.tabSize, theme.active)
+            pen.hit("trailing", link.rect.offsetBy(dx: 0, dy: y), role: .link, label: link.title, z: 1, radius: 4)
+        }
+        pen.hit("profile", CGRect(x: 0, y: y, width: width, height: header.profile == nil ? header.height : header.bar), role: .heading, label: header.label, isInteractive: false)
+        if let bio = header.bio, let text = header.profile?.bio { pen.hit("bio", bio.offsetBy(dx: 0, dy: y), role: .staticText, label: text, isInteractive: false) }
         for link in header.ink.links { self.link("plink.\(link.id)", link.url, link.rect.offsetBy(dx: 0, dy: y), label: link.label, pen) }
         for (n, tab) in header.tabs.enumerated() {
             pen.hit("ptab.\(n)", tab.rect.offsetBy(dx: 0, dy: y), role: .tab, label: tab.title, radius: 0, isSelected: tab.current)
@@ -634,12 +799,24 @@ final class HomeScreen: CanvasPage {
     }
 
     private func draw(_ c: CommentLayout, _ row: FeedRow, _ i: Int, _ pen: Pen, _ width: CGFloat, _ y: CGFloat) {
-        pen.fill(CGRect(x: 0, y: y + row.height - 1, width: width, height: 1), pen.theme.line)
+        let extra = i == replyRow ? replyHeight : 0
+        if let reply, extra > 0 { reply.draw(pen, x: c.contentX, y: y + row.commentTop + c.height(collapsed: false) + 12, width: c.right - c.contentX, zoom: c.zoom) }
+        if row.place.isLast { pen.fill(CGRect(x: 0, y: y + row.height + extra - 1, width: width, height: 1), pen.theme.line) }
+        if row.place.isFirst {
+            let top = y + row.commentTop
+            pen.fill(CGRect(x: c.rowX - 3, y: top - 4, width: 2, height: 13), pen.theme.border)
+            pen.fill(CGRect(x: c.rowX - 3, y: top + 7, width: 8, height: 2), pen.theme.border)
+        }
+        if let more = row.more?.offsetBy(dx: 0, dy: extra), let label = c.comment.more, let story = c.comment.storyID {
+            pen.text(label, x: more.minX, middle: y + more.midY, .medium, c.zoom(13), pen.theme.active)
+            link("more.\(i)", Site.comment(c.comment.parentID ?? c.id, story: story), CGRect(x: more.minX - 6, y: y + more.minY - 6, width: more.width + 12, height: more.height + 12), label: label, pen, z: 2)
+        }
         pen.ink(row.source, dy: y)
         for source in row.source.links { link("source.\(i)", source.url, source.rect.offsetBy(dx: 0, dy: y), label: source.label, pen) }
         let top = y + row.commentTop
         pen.commentHead(c, top: top, id: String(i))
         if let rect = c.author, let name = c.comment.author?.name { link("author.\(i)", Site.profile(name), rect.offsetBy(dx: 0, dy: top), label: name, pen) }
+        if let rect = c.context, let story = c.comment.storyID { link("context.\(i)", Site.comment(c.id, story: story), rect.offsetBy(dx: 0, dy: top), label: "View in context", pen) }
         let bodyTop = top + c.headingHeight + CommentLayout.gap
         pen.ink(c.body, dy: bodyTop, shifts: shifts("row.\(i)", c.body))
         for body in c.body.links { link("link.\(i).\(body.id)", body.url, body.rect.offsetBy(dx: 0, dy: bodyTop), label: body.label, pen, z: 2) }
@@ -666,7 +843,7 @@ final class HomeScreen: CanvasPage {
             case .ink: isVisited ? theme.muted : theme.ink
             case .muted: theme.muted
             case .active: theme.active
-            case .paper: theme.paper
+            default: theme.color(text.tone)
             }
             pen.text(text.string, x: text.x, baseline: y + text.baseline, text.role, text.size, color)
         }
@@ -675,13 +852,13 @@ final class HomeScreen: CanvasPage {
         if let footer = row.footer {
             pen.icon(.bubble, zoom.icon(16), at: CGPoint(x: left + zoom.icon(8), y: y + footer), theme.muted)
             pen.text(row.comments, x: left + zoom.icon(22), middle: y + footer, .monoMedium, zoom.icon(12), theme.muted)
-            pen.icon(.save, zoom.icon(16), at: CGPoint(x: left + zoom.icon(70), y: y + footer), theme.muted, opacity: 0.78)
+            pen.bookmark(row.story.isSaved, zoom.icon(16), at: CGPoint(x: left + zoom.icon(70), y: y + footer), width: zoom.icon(44), height: zoom.icon(40), id: id)
             return
         }
         let middle = y + (row.height - 1) / 2
         pen.icon(.bubble, zoom.icon(16), at: CGPoint(x: width - zoom.icon(63.5), y: middle - zoom.icon(7)), theme.muted)
         pen.centered(row.comments, x: width - zoom.icon(63.5), middle: middle + zoom.icon(9), zoom.icon(12), theme.muted)
-        pen.icon(.save, zoom.icon(16), at: CGPoint(x: width - zoom.icon(19), y: middle - zoom.icon(7)), theme.muted, opacity: 0.78)
+        pen.bookmark(row.story.isSaved, zoom.icon(16), at: CGPoint(x: width - zoom.icon(19), y: middle - zoom.icon(7)), width: zoom.icon(38), height: zoom.icon(44), id: id)
     }
 }
 
@@ -721,9 +898,11 @@ struct Pen {
         ctx.drawText(string, xPt: Float(x), yPt: Float(baseline - ascent), role: role, sizePt: size, color: color, opacity: alpha, clipPt: clip, layer: layer)
     }
 
-    func text(_ string: String, x: CGFloat, middle: CGFloat, _ role: FontRole, _ size: CGFloat, _ color: Color) {
+    func text(_ string: String, x: CGFloat, middle: CGFloat, _ role: FontRole, _ size: CGFloat, _ color: Color, opacity: Float = 1) {
+        var pen = self
+        pen.alpha *= opacity
         let cap = CTFontGetCapHeight(ctx.atlas.font(role: role, sizePt: size))
-        text(string, x: x, baseline: middle + cap / 2, role, size, color)
+        pen.text(string, x: x, baseline: middle + cap / 2, role, size, color)
     }
 
     func centered(_ string: String, x: CGFloat, middle: CGFloat, _ size: CGFloat, _ color: Color) {
@@ -773,15 +952,18 @@ struct Toolbar {
     var community: (name: String, mark: (rects: [CGRect], width: Int))?
     var banner: Pen.BannerState?
     var showsTabs = true
+    /// The member's own pages and Log out take the place of the tabs.
+    var isAccount = false
+    var showsInbox = true
 }
 
 extension Pen {
-    private func account(_ account: Account, width: CGFloat, y: CGFloat) {
+    func account(_ account: Account, width: CGFloat, tools: CGFloat, y: CGFloat, opens: Bool = true) {
         let balance = String(account.balance), middle = y + 19.5
         image("coin", 16, at: CGPoint(x: width - 21, y: middle))
         var x = width - 33 - ctx.atlas.measureWidth(text: balance, role: .monoMedium, sizePt: 13)
         text(balance, x: x, middle: middle, .monoMedium, 13, Theme.mint)
-        let room = Int((x - 7 - 190) / ctx.atlas.measureWidth(text: "0", role: .monoMedium, sizePt: 13))
+        let room = Int((x - 7 - 35 - tools) / ctx.atlas.measureWidth(text: "0", role: .monoMedium, sizePt: 13))
         let name = account.name.count > room ? account.name.prefix(max(0, room - 1)) + "…" : account.name
         x -= 7 + ctx.atlas.measureWidth(text: name, role: .monoMedium, sizePt: 13)
         text(name, x: x, middle: middle, .monoMedium, 13, Theme.nightText)
@@ -791,7 +973,7 @@ extension Pen {
             x -= 35
             image(key, 28, at: CGPoint(x: x + 14, y: middle))
         }
-        hit("account", CGRect(x: x - 6, y: y, width: width - x + 6, height: 39), label: account.name, value: "\(balance) streetcred", radius: 0, tint: Theme.nightText)
+        hit("account", CGRect(x: x - 6, y: y, width: width - x + 6, height: 39), role: opens ? .button : .staticText, label: account.name, value: "\(balance) streetcred", isInteractive: opens, radius: 0, tint: Theme.nightText)
     }
 
     static func toolbarHeight(community: Bool, tabs: Bool = true) -> CGFloat { (tabs ? 79 : 40) + (community ? Banner.closed : 0) }
@@ -808,6 +990,16 @@ extension Pen {
         var open: CGFloat
         var subscription: Subscription
         var busy: Bool
+    }
+
+    private func own(y: CGFloat) {
+        var x: CGFloat = 14
+        for (id, title) in [("account.saved", "Saved"), ("account.posts", "Your posts"), ("account.logout", "Log out")] {
+            let w = ctx.atlas.measureWidth(text: title, role: .monoMedium, sizePt: 13)
+            text(title, x: x, middle: y + 19.5, .monoMedium, 13, Theme.nightText)
+            hit(id, CGRect(x: x - 10, y: y, width: w + 20, height: 39), label: title, radius: 0, tint: Theme.nightText)
+            x += w + 24
+        }
     }
 
     /// While search is open, `searching` fades the page's own parts out: the banner folds away and Cancel takes over from search and Submit.
@@ -828,17 +1020,25 @@ extension Pen {
             pen.hit("search", CGRect(x: 6, y: y, width: 42, height: 39), label: "Search stories", radius: 0, tint: Theme.nightText)
         }
         idle.icon(.search, 18, at: CGPoint(x: 27, y: y + 19.5), Theme.nightText)
-        idle.fill(CGRect(x: 58, y: y + 9, width: 84.2, height: 25), Theme.sunShadow)
-        idle.fill(CGRect(x: 56, y: y + 7, width: 84.2, height: 25), Theme.sun)
-        idle.icon(.plus, 16, at: CGPoint(x: 69, y: y + 19.5), Theme.night)
-        idle.text("Submit", x: 84, middle: y + 19.5, .monoMedium, 13, Theme.night)
+        let isMember = if case .guest = Session.shared.state { false } else { true }, isShort = isMember && width <= 420, submit: CGFloat = isShort ? 28 : 84.2
+        idle.fill(CGRect(x: 58, y: y + 9, width: submit, height: 25), Theme.sunShadow)
+        idle.fill(CGRect(x: 56, y: y + 7, width: submit, height: 25), Theme.sun)
+        idle.icon(.plus, 16, at: CGPoint(x: isShort ? 70 : 69, y: y + 19.5), Theme.night)
+        if !isShort { idle.text("Submit", x: 84, middle: y + 19.5, .monoMedium, 13, Theme.night) }
         switch Session.shared.state {
         case .guest:
             let login = atlas.measureWidth(text: "Log in", role: .monoMedium, sizePt: 13)
             pen.text("Log in", x: width - 13 - login, middle: y + 19.5, .monoMedium, 13, Theme.nightText)
             pen.hit("login", CGRect(x: width - 26 - login, y: y, width: 26 + login, height: 39), label: "Log in", radius: 0, tint: Theme.nightText)
         case .pending: break
-        case .member(let account): pen.account(account, width: width, y: y)
+        case .member(let account):
+            let mail = 56 + submit + 18
+            if state.showsInbox { idle.icon(.mail, 16, at: CGPoint(x: mail, y: y + 19.5), account.unread > 0 ? Theme.unread : Theme.nightText) }
+            if state.showsInbox, searching == nil {
+                pen.hit("inbox", CGRect(x: mail - 16, y: y, width: 34, height: 39), label: account.unread == 0 ? "Replies" : "\(account.unread) unread \(account.unread == 1 ? "reply" : "replies")",
+                        radius: 0, tint: Theme.nightText)
+            }
+            pen.account(account, width: width, tools: mail + 20, y: y)
         }
 
         var tabs = y + 40
@@ -852,6 +1052,7 @@ extension Pen {
             }
             tabs += shown
         }
+        if state.isAccount { return pen.own(y: tabs) }
         guard state.showsTabs else { return }
 
         let menu = !Dropdown.followed.isEmpty, row = Pen.tabRow(width: width, zoom: zoom, atlas: atlas, menu: menu), size = row.size, gap = row.gap

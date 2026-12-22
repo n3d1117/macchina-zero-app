@@ -16,6 +16,18 @@ final class ThreadScreen: CanvasPage {
     let newest: Bool
     var layoutChanged: () -> Void = {}
     var vote: (Int, Votes.Request, @escaping () -> Void) -> Void = { _, _, _ in }
+    var share: (URL, String) -> Void = { _, _ in }
+    /// Puts a form's text field over the page.
+    var host: (Composer) -> Void = { _ in }
+    var post: (Composer, Bool) -> Void = { _, _ in }
+    var follow: (Bool) -> Void = { _ in }
+    /// The linked comment changed, so the badge on the member's own moves.
+    var retarget: ([Int]) -> Void = { _ in }
+    private(set) var composer: Composer?
+    private(set) var reply: Composer?
+    private var isClosed: Bool
+    var isSubscribed: Bool?
+    var isFollowing = false
     var subscribe: () -> Void = {}
     var subscribing = false
     private var community: (name: String, mark: (rects: [CGRect], width: Int))?
@@ -73,7 +85,7 @@ final class ThreadScreen: CanvasPage {
     private var fold: Fold?
     private var glide: (from: CGFloat, to: CGFloat, start: CFTimeInterval)?
     private static let glideDuration: CFTimeInterval = 0.55
-    private var current: Int?
+    private(set) var current: Int? { didSet { if current != oldValue { retarget([oldValue, current].compactMap(\.self)) } } }
     private var target: Int?
     private static let foldDuration: CFTimeInterval = 0.24
 
@@ -87,6 +99,9 @@ final class ThreadScreen: CanvasPage {
         self.scale = Float(scale)
         community = story.community.map { ($0, Wordmark.runs($0)) }
         banner = other?.banner
+        isClosed = other?.isClosed ?? (!story.isPinned && Int(Date().timeIntervalSince1970) - story.time >= 14 * 86400)
+        isSubscribed = other?.isSubscribed
+        composer = other?.composer ?? Composer(root: story.id, parent: story.id)
         if let other, other.zoom == zoom, other.width == width {
             lead = other.lead
             body = other.body ?? other.incomingBody
@@ -101,6 +116,10 @@ final class ThreadScreen: CanvasPage {
     func receive(_ batch: ThreadBatch) {
         switch batch {
         case .lead(let row): replace(lead: row)
+        case .discussion(let header):
+            if isClosed != header.isClosed { needsLayout = true }
+            isClosed = header.isClosed
+            isSubscribed = header.isSubscribed
         case .body(let body, let count):
             incomingBody = body
             prepared = 0
@@ -123,6 +142,7 @@ final class ThreadScreen: CanvasPage {
     }
 
     func reset() {
+        reply?.field.isHidden = true
         state = .loading
         glide = nil
         rows = []; collapsed = []; ends = []; open = []; incoming = []; incomingBody = nil; links = [:]; shifts = [:]
@@ -148,7 +168,7 @@ final class ThreadScreen: CanvasPage {
         case .lead(let row): row.zoom == zoom
         case .body(let body, _): body.zoom == zoom
         case .comments(let list): list.first.map { $0.zoom == zoom } ?? true
-        case .banner, .done, .failed: true
+        case .discussion, .banner, .done, .failed: true
         }
     }
 
@@ -218,13 +238,20 @@ final class ThreadScreen: CanvasPage {
     // MARK: Geometry
 
     private var head: CGFloat { Pen.toolbarHeight(community: community != nil, tabs: false) }
-
     private var barTop: CGFloat {
         let top = head + lead.height
         return top + (body.map { $0.height > 0 ? 7 + $0.height : 0 } ?? 0) + 14
     }
 
-    private var commentsTop: CGFloat { barTop + zoom.bar(87) + 1 }
+    private var composeTop: CGFloat { barTop + zoom.bar(87) + 1 }
+    private var commentsTop: CGFloat { composeTop + composeHeight }
+    private var isGuest: Bool { if case .guest = Session.shared.state { true } else { false } }
+
+    private var composeHeight: CGFloat {
+        if isClosed { return zoom(21) + 29 }
+        if isGuest { return zoom(16) * 1.45 * 3 + 20 + 8 + zoom(21) + 29 }
+        return (composer?.height(width - 28, zoom) ?? 0) + 29
+    }
 
     private func end(_ i: Int) -> Int { min(ends[i], rows.count) }
 
@@ -235,7 +262,69 @@ final class ThreadScreen: CanvasPage {
         return previous < depth ? 8 : previous == depth ? 14 : 22
     }
 
-    private func height(_ i: Int) -> CGFloat { rows[i].height(collapsed: collapsed[i]) }
+    private func height(_ i: Int) -> CGFloat { rows[i].height(collapsed: collapsed[i]) + (collapsed[i] ? 0 : replyHeight(i)) }
+
+    private func replyHeight(_ i: Int) -> CGFloat {
+        guard let reply, reply.parent == rows[i].id, rows[i].live else { return 0 }
+        return 12 + reply.height(rows[i].right - rows[i].contentX, zoom)
+    }
+
+    /// Forms change height as their text grows, so what follows moves along without the page scrolling.
+    func formChanged() { needsLayout = true }
+
+    private var replyRow: Int? { reply.flatMap { reply in rows.firstIndex { $0.id == reply.parent } } }
+
+    private func placeForms() {
+        guard scrollView.window != nil else { return }
+        if let composer {
+            let pager = scrollView.superview as? Pager, slid = pager.map { $0.contentOffset.x - CGFloat($0.index) * width } ?? 0
+            host(composer)
+            composer.place(at: CGPoint(x: 14 + slid, y: safeArea.top + push + composeTop + 14), width: width - 28, zoom: zoom, isHidden: isClosed || isGuest)
+        }
+        guard let reply else { return }
+        host(reply)
+        if let i = replyRow, fold == nil, !collapsed[i], let k = index(of: i) {
+            reply.place(at: CGPoint(x: rows[i].contentX, y: safeArea.top + push + tops[k] + gap(i) + rows[i].height(collapsed: false) + 12), width: rows[i].right - rows[i].contentX, zoom: zoom, isHidden: false)
+        } else {
+            reply.place(at: .zero, width: 0, zoom: zoom, isHidden: true)
+        }
+    }
+
+    /// The form being typed in, and where it ends in the scroll view.
+    var typing: (field: TextArea, bottom: CGFloat)? {
+        if let composer, composer.field.isFirstResponder { return (composer.field, safeArea.top + push + commentsTop - 15) }
+        guard let reply, reply.field.isFirstResponder else { return nil }
+        return (reply.field, reply.field.frame.minY + reply.height(reply.field.frame.width, zoom) - reply.layout(reply.field.frame.width, zoom).field.minY)
+    }
+
+    func openReply(to id: Int) {
+        if reply?.parent != id {
+            reply?.field.removeFromSuperview()
+            reply = Composer(root: lead.story.id, parent: id)
+        }
+        relayout()
+        placeForms()
+        reply?.field.becomeFirstResponder()
+    }
+
+    func closeReply() {
+        reply?.field.removeFromSuperview()
+        reply = nil
+        relayout()
+    }
+
+    func names() -> [Int: String] {
+        Dictionary(rows.compactMap { row in row.live ? row.comment.author.map { (row.id, $0.name) } : nil }, uniquingKeysWith: { $1 })
+    }
+
+    func comments(_ ids: Set<Int>) -> [Comment] { (rows + incoming).filter { ids.contains($0.id) }.map(\.comment) }
+
+    func unread(from top: CGFloat, to bottom: CGFloat) -> [Int] {
+        visible.indices.compactMap { k in
+            let i = visible[k], y = safeArea.top + push + tops[k]
+            return rows[i].comment.isUnread && !collapsed[i] && y < bottom && y + gap(i) + height(i) > top ? rows[i].id : nil
+        }
+    }
 
     private func layout() -> (visible: [Int], tops: [CGFloat], bottom: CGFloat) {
         var visible: [Int] = [], tops: [CGFloat] = []
@@ -364,6 +453,7 @@ final class ThreadScreen: CanvasPage {
             if t >= 1 { finishFold() }
         }
         let springing = spring.step(dt)
+        placeForms()
         var total = bottom + (fold.map { $0.height * $0.openness } ?? 0)
         if state == .loading { total = max(total, commentsTop + 160) }
         if let message { total = messageTop + messageHeight(messageLines(message).count) }
@@ -496,8 +586,8 @@ final class ThreadScreen: CanvasPage {
         let zoom = row.zoom, left = row.left
         pen.votes(row.score, row.story.ballot, zoom, x: zoom.icon(21), top: y + zoom.icon(32), step: 24, id: "lead")
         let actions = y + (row.footer ?? 20 + zoom(17) * 1.35 / 2)
-        pen.icon(.save, zoom.icon(19), at: CGPoint(x: row.footer == nil ? width - zoom.icon(58) : left + zoom.icon(9), y: actions), theme.muted, opacity: 0.78)
-        pen.icon(.share, zoom.icon(19), at: CGPoint(x: row.footer == nil ? width - zoom.icon(24) : left + zoom.icon(43), y: actions), theme.muted, opacity: 0.78)
+        pen.bookmark(row.story.isSaved, zoom.icon(19), at: CGPoint(x: row.footer == nil ? width - zoom.icon(58) : left + zoom.icon(9), y: actions), width: zoom.icon(34), height: zoom.icon(40), id: "lead")
+        pen.share(zoom.icon(19), at: CGPoint(x: row.footer == nil ? width - zoom.icon(24) : left + zoom.icon(43), y: actions), width: zoom.icon(34), height: zoom.icon(40), id: "lead")
         if let badge = row.moderator { pen.fill(badge.offsetBy(dx: 0, dy: y), theme.active) }
         for text in row.texts { pen.text(text.string, x: text.x, baseline: y + text.baseline, text.role, text.size, theme.color(text.tone)) }
         if let avatar = row.avatar { pen.image(avatar, zoom.icon(30), at: CGPoint(x: row.avatarCenter.x, y: y + row.avatarCenter.y)) }
@@ -543,6 +633,31 @@ final class ThreadScreen: CanvasPage {
         }
         pen.tabs(labels, .bold, size, current: newest ? 1 : 0, selected: tab)
         if let line = Pen.slide(lines, to: tab) { pen.fill(line, theme.ink) }
+        if let isSubscribed, !isGuest {
+            let label = isSubscribed ? "Unsubscribe" : "Subscribe", w = atlas.measureWidth(text: label, role: .semibold, sizePt: size)
+            pen.text(label, x: width - 14 - w, middle: bar + zoom.bar(28), .semibold, size, theme.active, opacity: isFollowing ? 0.65 : 1)
+            pen.hit("follow", CGRect(x: width - 24 - w, y: bar + zoom.bar(8), width: w + 20, height: zoom.bar(38)), label: label,
+                    value: isSubscribed ? "Stop receiving replies to this post" : "Receive new top-level comments in your inbox", z: 1, radius: 4)
+        }
+        drawForm(pen, width, bar + zoom.bar(87) + 1)
+    }
+
+    private func drawForm(_ pen: Pen, _ width: CGFloat, _ y: CGFloat) {
+        let theme = pen.theme, height = composeHeight
+        pen.fill(CGRect(x: 0, y: y + height - 1, width: width, height: 1), theme.line)
+        if isClosed {
+            pen.text("This discussion is closed.", x: 14, middle: y + 14 + zoom(10.5), .regular, zoom(14), theme.ink)
+            pen.hit("closed", CGRect(x: 0, y: y, width: width, height: height), role: .staticText, label: "This discussion is closed.", isInteractive: false)
+        } else if isGuest {
+            let box = CGRect(x: 14, y: y + 14, width: width - 28, height: zoom(16) * 1.45 * 3 + 20)
+            pen.fill(box, theme.border)
+            pen.fill(box.insetBy(dx: 1, dy: 1), theme.tint)
+            pen.text("Log in to comment", x: 26, middle: box.minY + 10 + zoom(16) * 0.725, .regular, zoom(16), theme.muted)
+            pen.text("Log in to comment", x: 14, middle: box.maxY + 8 + zoom(10.5), .regular, zoom(14), theme.active)
+            pen.hit("login", CGRect(x: 0, y: y, width: width, height: height), label: "Log in to comment")
+        } else {
+            composer?.draw(pen, x: 14, y: y + 14, width: width - 28, zoom: zoom)
+        }
     }
 
     private var links: [String: URL] = [:]
@@ -604,6 +719,7 @@ final class ThreadScreen: CanvasPage {
         pen.hit("body.\(i)", CGRect(x: row.contentX, y: bodyTop, width: row.right - row.contentX, height: row.bodyHeight),
                 role: .staticText, label: row.body.plain, isInteractive: false)
         register(row.body, prefix: "c\(i)", dy: bodyTop, pen)
+        if let reply, reply.parent == row.id { reply.draw(pen, x: row.contentX, y: top + row.height(collapsed: false) + 12, width: row.right - row.contentX, zoom: zoom) }
         guard row.live else { return }
         let reactionsTop = bodyTop + row.bodyHeight
         pen.commentFooter(row, top: reactionsTop, share: true, picking: picking == row.id, id: String(i))
@@ -613,11 +729,14 @@ final class ThreadScreen: CanvasPage {
         }
     }
 
+    private func save(_ id: String, _ isSaved: Bool) -> Menu.Item { .tap("save." + id, title: isSaved ? "Remove Bookmark" : "Save", symbol: isSaved ? "bookmark.slash" : "bookmark") }
+
     func menu(for id: String) -> Menu? {
         if ["post", "story", "body.lead"].contains(id) {
             let link = CanvasViewController.item(lead.story.id)
             var items: [Menu.Item] = links["story"] == nil ? [] : [.tap("story", title: "Open Link", symbol: "safari")]
             if let body, body.height > 0 { items.append(.copyText(body.ink.plain.trimmingCharacters(in: .newlines))) }
+            items.append(save("lead", lead.story.isSaved))
             return Menu(items: items + [.copyLink(link), .share(link)], regions: ["post"])
         }
         if let url = links[id] { return Menu(items: [.opener(id, url), .copyLink(url), .share(url)]) }
@@ -626,6 +745,10 @@ final class ThreadScreen: CanvasPage {
         var items: [Menu.Item] = rows[i].live ? [.copyText(rows[i].body.plain.trimmingCharacters(in: .newlines))] : []
         items.append(.tap("fold.\(i)", title: collapsed[i] ? "Expand" : "Collapse", symbol: collapsed[i] ? "chevron.down" : "chevron.up"))
         if rows[i].parent != nil { items.append(.tap("parent.\(i)", title: "Go to Parent", symbol: "arrow.turn.left.up")) }
+        if rows[i].live {
+            if rows[i].comment.canReply { items.append(.tap("reply.\(i)", title: "Reply", symbol: "arrowshape.turn.up.left")) }
+            items.append(save(String(i), rows[i].comment.isSaved))
+        }
         let link = Site.comment(rows[i].id, story: lead.story.id)
         items += [.copyLink(link), .share(link)]
         return Menu(items: items, regions: ["fold.\(i)", "comment.\(i)"])
@@ -649,11 +772,28 @@ final class ThreadScreen: CanvasPage {
 
     func handleTap(id: String, pointPt: CGPoint) {
         let parts = id.split(separator: ".")
+        if let field = typing?.field, !["composer", "reply"].contains(parts.first) {
+            field.resignFirstResponder()
+            if ["fold", "comment", "body", "post", "reactions"].contains(parts.first) { return }
+        }
         switch parts.first {
         case "info":
             spring.target = spring.target == 0 ? 1 : 0
             return
         case "subscribe": return subscribe()
+        case "follow": return isSubscribed.map { follow(!$0) } ?? ()
+        case "composer", "reply":
+            guard let form = parts.first == "reply" ? reply : composer else { break }
+            switch parts.last {
+            case "named": return post(form, false)
+            case "anonymous": return post(form, true)
+            case "help": return form.toggleHelp()
+            case "cancel": return closeReply()
+            case "area":
+                typing?.field.resignFirstResponder()
+                return
+            default: break
+            }
         case "community": return community.map { perform(.open(Site.community($0.name))) } ?? ()
         case "founder":
             if let n = parts.last.flatMap({ Int($0) }), let banner, n < banner.founders.count { perform(.open(Site.profile(banner.founders[n].founder.name))) }
@@ -673,6 +813,17 @@ final class ThreadScreen: CanvasPage {
             if parts.last == "lead" { return vote(lead.story.id, .arrow(up: up, lead.story.ballot), {}) }
             guard let i = parts.last.flatMap({ Int($0) }), i < rows.count else { return }
             vote(rows[i].id, .arrow(up: up, rows[i].comment.ballot), {})
+        case "save":
+            if parts.last == "lead" { return vote(lead.story.id, .save, {}) }
+            guard let i = parts.last.flatMap({ Int($0) }), i < rows.count else { return }
+            vote(rows[i].id, .save, {})
+        case "share":
+            if parts.last == "lead" { return share(Site.item(lead.story.id), id) }
+            guard let i = parts.last.flatMap({ Int($0) }), i < rows.count else { return }
+            share(Site.comment(rows[i].id, story: lead.story.id), id)
+        case "reply":
+            guard let i = parts.last.flatMap({ Int($0) }), i < rows.count else { return }
+            isGuest ? logIn() : openReply(to: rows[i].id)
         case "react":
             guard let i = parts.last.flatMap({ Int($0) }), i < rows.count else { return }
             picking = picking == rows[i].id ? nil : rows[i].id
@@ -715,6 +866,7 @@ final class ThreadScreen: CanvasPage {
             var story = lead.story
             story.score = result.score
             story.ballot = result.ballot
+            story.isSaved = result.isSaved ?? story.isSaved
             return (story, nil, [:])
         }
         guard var comment = (rows.first { $0.id == id } ?? incoming.first { $0.id == id })?.comment else { return (nil, nil, [:]) }

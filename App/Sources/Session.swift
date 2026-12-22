@@ -29,6 +29,8 @@ final class Session {
     static let viewerChanged = Notification.Name("MZViewerChanged")
     /// The member's name, empty for a guest, once known.
     private var viewer: String?
+    /// Whether the member has earned all they can today, as the last discussion said.
+    var isLimited = false
     private(set) var mining: Mining? { didSet { changed() } }
     private let client = MZClient()
     private var changed: () -> Void = {}
@@ -53,15 +55,25 @@ final class Session {
     private func tick() {
         ticking?.cancel()
         ticking = Task {
+            var ticks = 0
             while true {
                 try? await Task.sleep(for: .seconds(30))
                 if Task.isCancelled { return }
+                ticks += 1
+                if ticks.isMultiple(of: 2) { Task { await countReplies() } }
                 Task {
                     if case .pending = state { await refresh() }
                     await pulse()
                 }
             }
         }
+    }
+
+    private func countReplies() async {
+        guard isReading(), case .member(let account) = state else { return }
+        let epoch = epoch
+        guard let unread = try? await client.markRead([], csrf: account.csrf), epoch == self.epoch else { return }
+        update(unread: unread)
     }
 
     func touch() { activity = .now }
@@ -71,6 +83,7 @@ final class Session {
         touch()
         tick()
         Task { await pulse() }
+        Task { await countReplies() }
     }
 
     // MARK: Account
@@ -91,6 +104,7 @@ final class Session {
     private func forget() {
         epoch += 1
         solving?.cancel()
+        Composer.forget()
         if let cookie { HTTPCookieStorage.shared.deleteCookie(cookie) }
         state = .guest
         mining = nil
@@ -122,7 +136,13 @@ final class Session {
         state = .member(account)
     }
 
-    private func refresh() async {
+    func update(unread: Int) {
+        guard case .member(var account) = state, account.unread != unread else { return }
+        account.unread = unread
+        state = .member(account)
+    }
+
+    func refresh() async {
         let epoch = epoch
         if let html = try? await client.load("/"), let viewer = try? MZParser.viewer(html) { receive(viewer, from: epoch) }
     }

@@ -6,6 +6,7 @@ import ZeroKitIOS
 final class Dialog: NSObject, ZeroKitIOSPageController {
     struct Action {
         let title: String
+        var price: Int?
         var run: () -> Void = {}
     }
 
@@ -57,7 +58,7 @@ final class Dialog: NSObject, ZeroKitIOSPageController {
             flow.line(spans, x: x, width: room, size: 15, leading: 15 * 1.5)
         }
         flow.y += zoom(15)
-        let size = zoom(14), height = size * 1.35 + 20, widths = actions.map { min(room, Fonts.width($0.title, .monoMedium, size) + 30) }
+        let size = zoom(14), height = size * 1.35 + 20, widths = actions.indices.map { min(room, Self.control(actions, $0).width(zoom)) }
         var lines: [[Int]] = [[]], used: CGFloat = 0
         for (n, w) in widths.enumerated() {
             if !lines[lines.count - 1].isEmpty, used + 16 + w > room {
@@ -83,6 +84,7 @@ final class Dialog: NSObject, ZeroKitIOSPageController {
     }
 
     private func present(in view: UIView) {
+        view.endEditing(true)
         scrim.owner = self
         scrim.frame = view.bounds
         scrim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -117,15 +119,10 @@ final class Dialog: NSObject, ZeroKitIOSPageController {
         pen.fill(panel.insetBy(dx: 1, dy: 1), theme.paper)
         pen.ink(ink, dy: 0)
         pen.hit("dialog", panel, role: .staticText, label: label, isInteractive: false)
-        let size = zoom(14)
-        for (n, rect) in buttons.enumerated() {
-            pen.fill(rect.offsetBy(dx: 2, dy: 2), theme.ink)
-            pen.fill(rect, theme.active)
-            let title = actions[n].title, w = ctx.atlas.measureWidth(text: title, role: .monoMedium, sizePt: size)
-            pen.text(title, x: rect.midX - w / 2, middle: rect.midY, .monoMedium, size, theme.paper)
-            pen.hit("action.\(n)", rect, label: title, z: 1, radius: 0, tint: theme.paper)
-        }
+        for (n, rect) in buttons.enumerated() { Self.control(actions, n).draw(pen, rect, zoom) }
     }
+
+    private static func control(_ actions: [Action], _ n: Int) -> Control { Control(id: "action.\(n)", title: actions[n].title, price: actions[n].price, isQuiet: n == 0 && actions.count > 1) }
 
     func handleTap(id: String, pointPt: CGPoint) {
         guard id.hasPrefix("action."), let n = Int(id.dropFirst(7)), n < actions.count else { return }

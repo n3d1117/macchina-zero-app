@@ -34,6 +34,9 @@ final class HomeViewController: CanvasViewController {
         case "/new": "New"
         case "/comments": "Comments"
         case "/following": "Following"
+        case "/saved": "Saved"
+        case "/activity": "Your posts"
+        case _ where path.hasPrefix("/replies"): "Replies"
         case _ where search != nil: search?.query.map { "Search: " + $0 } ?? "Search"
         default: path.split(separator: "?").first.map { $0.hasPrefix("/s/") ? "/" + $0.dropFirst(3) : String($0.dropFirst(3)) } ?? path
         }
@@ -48,12 +51,20 @@ final class HomeViewController: CanvasViewController {
         screen.loadNext = { [weak self] path in self?.load(path) }
         screen.logIn = { [weak self] in self?.logIn() }
         screen.showAccount = { [weak self] in self?.showAccount() }
+        screen.logOut = { [weak self] in
+            guard let view = self?.view else { return }
+            Dialog.show(in: view.window ?? view, title: "Log out?", paragraphs: [[Markdown.Span(text: "You’ll need your access key to log in again.")]],
+                        actions: [Dialog.Action(title: "Cancel"), Dialog.Action(title: "Log out") {
+                            self?.navigationController?.popToRootViewController(animated: true)
+                            Session.shared.logOut()
+                        }])
+        }
         screen.open = { [weak self] item in
             switch item {
             case .story(var story):
                 if story.community == nil, let path = self?.path, path.hasPrefix("/s/") { story.community = path.split(separator: "?").first?.dropFirst(3).removingPercentEncoding }
                 self?.navigationController?.pushViewController(ThreadViewController(story: story), animated: true)
-            case .comment(let comment): if let story = comment.source?.storyID { self?.open(Site.comment(comment.id, story: story)) }
+            case .comment(let comment): if let story = comment.storyID { self?.open(Site.comment(comment.id, story: story)) }
             case .subscription: break
             }
         }
@@ -64,6 +75,17 @@ final class HomeViewController: CanvasViewController {
                 self?.canvas.requestRender()
             }
         }
+        screen.share = { [weak self] in self?.share($0, from: $1) }
+        screen.host = { [weak self] in self?.host($0) }
+        screen.post = { [weak self] composer, anonymous in
+            self?.post(composer, anonymous: anonymous) { id in
+                self?.screen.closeReply()
+                self?.announce(story: composer.root)
+                self?.open(Site.comment(id, story: composer.root))
+                Task { _ = await self?.refresh() }
+            }
+        }
+        screen.unsubscribe = { [weak self] in self?.unsubscribe($0) }
         screen.tab = { [weak self] path in self?.leave(for: path) }
         screen.subscribe = { [weak self] in
             guard let self, path.hasPrefix("/s/"), let name = path.split(separator: "?").first?.dropFirst(3).removingPercentEncoding else { return }
@@ -93,6 +115,7 @@ final class HomeViewController: CanvasViewController {
         super.viewIsAppearing(animated)
         guard !hasAppeared else { return }
         hasAppeared = true
+        screen.title(width: view.bounds.width)
         if search == nil || search?.query != nil { load(path) }
         if let search, search.query == nil { Keyboard.show(for: search.field) }
     }
@@ -177,12 +200,16 @@ final class HomeViewController: CanvasViewController {
     override func begin(from page: CanvasViewController) {
         guard !hasAppeared else { return }
         hasAppeared = true
-        if let header = (page as? HomeViewController)?.screen.profileHeader, header.zoom == screen.zoom { screen.show(path, profile: header) }
+        if let header = (page as? HomeViewController)?.screen.profileHeader, header.profile != nil, header.zoom == screen.zoom { screen.show(path, profile: header) }
+        screen.title(width: view.bounds.width)
         load(path)
     }
 
     private func refit() {
-        screen.zoom = Zoom(traitCollection)
+        if screen.zoom != Zoom(traitCollection) {
+            screen.zoom = Zoom(traitCollection)
+            screen.title(width: view.bounds.width)
+        }
         if search != nil { canvas.requestRender() }
         if let banner = screen.banner, banner.zoom != screen.zoom {
             let zoom = screen.zoom
@@ -213,7 +240,34 @@ final class HomeViewController: CanvasViewController {
     }
 
     override func apply(_ id: Int, _ result: VoteResult) {
-        let items = screen.revised(id, result)
+        update(screen.revised(id, result))
+    }
+
+    override var unreadInView: [Int] {
+        path.hasPrefix("/replies") ? screen.unread() : screen.unread(from: scrollView.contentOffset.y + view.safeAreaInsets.top, to: scrollView.contentOffset.y + view.bounds.height)
+    }
+
+    override func read(_ ids: Set<Int>) { update(screen.read(ids)) }
+
+    override var typing: (field: TextArea, bottom: CGFloat)? { screen.typing }
+
+    override func postsChanged(_ story: Int, isStory: Bool) {
+        guard hasAppeared, search == nil, isStory || ["/comments", "/activity", "/saved"].contains(path) || path.hasPrefix("/replies") || path.hasPrefix("/u/") || path.hasSuffix("?show=comments") else { return }
+        Task { _ = await refresh() }
+    }
+
+    private func unsubscribe(_ id: Int) {
+        guard case .member(let account) = Session.shared.state else { return logIn() }
+        Haptics.tap(view)
+        Task {
+            do {
+                try await client.subscribe(story: id, false, csrf: account.csrf)
+                _ = await refresh()
+            } catch { fail(error) }
+        }
+    }
+
+    private func update(_ items: [FeedRow.Entry]) {
         guard !items.isEmpty else { return }
         let width = view.bounds.width, scale = traitCollection.displayScale, zoom = screen.zoom, path = path, generation = screen.generation
         Task {
@@ -241,7 +295,7 @@ final class HomeViewController: CanvasViewController {
             profile = nil
             if let search, next == self.path { search.answer = page.message }
         }
-        let fresh = await HomeScreen.layout(page.items, profile: profile, stories: next == "/" ? page.communityStories : [], path: path, width: width, scale: scale, zoom: screen.zoom)
+        let fresh = await HomeScreen.layout(FeedRow.entries(page.items), profile: profile, stories: next == "/" ? page.communityStories : [], path: path, width: width, scale: scale, zoom: screen.zoom)
         return (fresh.rows, fresh.profile, page.next, await HomeScreen.banner(page.info, width: width, zoom: screen.zoom), fresh.band)
     }
 
@@ -268,6 +322,7 @@ final class HomeViewController: CanvasViewController {
         }
         refit()
         canvas.requestRender()
+        acknowledge()
         return true
     }
 
@@ -280,6 +335,7 @@ final class HomeViewController: CanvasViewController {
                 screen.append(fresh.rows, profile: fresh.profile, band: fresh.band, next: fresh.next)
                 screen.banner = fresh.banner ?? screen.banner
                 refit()
+                acknowledge(after: path.hasPrefix("/replies") ? .milliseconds(100) : .milliseconds(750))
             } catch {
                 guard !Task.isCancelled else { return }
                 screen.fail()

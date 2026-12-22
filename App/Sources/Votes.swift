@@ -7,6 +7,7 @@ enum Votes {
     enum Request {
         case arrow(up: Bool, Ballot)
         case react(ReactionKind)
+        case save
     }
 
     static let changed = Notification.Name("MZVoteChanged")
@@ -29,6 +30,7 @@ extension Comment {
     mutating func apply(_ result: VoteResult) {
         score = result.score
         ballot = result.ballot
+        isSaved = result.isSaved ?? isSaved
         guard let reactions = result.reactions else { return }
         self.reactions = reactions
         mine = result.mine
@@ -47,6 +49,7 @@ extension CanvasViewController {
         guard let navigation = navigationController as? Navigation else { return done() }
         switch request {
         case .react(let kind): Votes.send(id, .react(kind), from: navigation, done: done)
+        case .save: Votes.send(id, .save, from: navigation, done: done)
         case .arrow(let up, let ballot):
             switch ballot.state {
             case .open:
@@ -96,7 +99,8 @@ extension Votes {
                 case .undo:
                     windows[id] = nil
                     toast.show("Vote undone")
-                case .react, .save: break
+                case .save: toast.show(result.isSaved == true ? "Saved" : "Bookmark removed")
+                case .react: break
                 }
             } catch {
                 guard epoch == Session.shared.epoch else { return }
