@@ -570,6 +570,8 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
             case "communities" where path.count == 1 && query.isEmpty: self = .page("/communities")
             case "following" where path.count == 1 && query.isEmpty: self = .page("/following")
             case "saved" where path.count == 1 && query.isEmpty: self = .page("/saved")
+            case "account" where path.count == 1 && query.isEmpty: self = .page(url.fragment() == "avatar" ? "/account#avatar" : "/account")
+            case "account" where path == ["account", "streetcred"] && query.isEmpty: self = .page("/account/streetcred")
             case "activity" where path.count == 1 && query.isEmpty: self = .page("/activity")
             case "replies" where path.count == 1:
                 let show = query.first { $0.name == "show" }?.value ?? "all"
@@ -690,6 +692,14 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     func logIn() { present(UINavigationController(rootViewController: LoginViewController()), animated: true) }
 
+    func confirmLogOut() {
+        Dialog.show(in: view.window ?? view, title: "Log out?", paragraphs: [[Markdown.Span(text: "You’ll need your access key to log in again.")]],
+                    actions: [Dialog.Action(title: "Cancel"), Dialog.Action(title: "Log out") { [weak self] in
+                        self?.navigationController?.popToRootViewController(animated: true)
+                        Session.shared.logOut()
+                    }])
+    }
+
     func showAccount() {
         guard case .member(let account) = Session.shared.state else { return }
         show("/u/" + account.name)
@@ -697,14 +707,23 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     static func page(_ path: String) -> CanvasViewController {
         if path == "/communities" { return CommunitiesViewController() }
+        if path == "/account/streetcred" { return LedgerViewController() }
+        if path.hasPrefix("/account") { return AccountViewController(editing: path.hasSuffix("#avatar")) }
         guard path.split(separator: "?").first == "/search" else { return HomeViewController(path: path) }
         return HomeViewController(search: Search(query: URLComponents(string: path)?.queryItems?.first { $0.name == "q" }?.value))
     }
 
     private func show(_ path: String) {
         guard let navigationController else { return }
+        if path.hasPrefix("/account"), case .guest = Session.shared.state { return logIn() }
         if address == path { return scrollView.setContentOffset(.zero, animated: true) }
         if let i = tabs?.paths.firstIndex(of: path) { return slide(to: i) }
+        // One account page at a time, as it may hold unsaved changes.
+        if path.hasPrefix("/account"), !path.hasPrefix("/account/"), let account = navigationController.viewControllers.last(where: { $0 is AccountViewController }) as? AccountViewController {
+            navigationController.popToViewController(account, animated: true)
+            if path.hasSuffix("#avatar") { account.edit() }
+            return
+        }
         if (navigationController.viewControllers.first as? CanvasViewController)?.address == path {
             navigationController.popToRootViewController(animated: true)
         } else {
@@ -771,7 +790,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     }
 
     /// The field being edited, and as much below it as should stay in view, in the scroll view's coordinates.
-    var typing: (field: TextArea, bottom: CGFloat)? { nil }
+    var typing: (field: any FormField, bottom: CGFloat)? { nil }
 
     /// Puts a form's field on this page. Sibling pages share one form, which follows the page on screen.
     func host(_ composer: Composer) {
@@ -781,11 +800,11 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         host(composer.field)
     }
 
-    func host(_ field: TextArea) {
+    func host(_ field: any FormField) {
         scrollView.addSubview(field)
         // A sheet can't be dragged down while the keyboard follows the finger.
         scrollView.keyboardDismissMode = navigationController is Sheet ? .onDrag : .interactive
-        canvas.accessibleViews = scrollView.subviews.filter { $0 is TextArea }
+        canvas.accessibleViews = scrollView.subviews.filter { $0 is any FormField || $0 is UISlider }
         field.moved = { [weak self] in
             // The form grows first, so the caret is measured where it ends up.
             self?.canvas.renderNow()
@@ -795,7 +814,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     func formChanged() { canvas.requestRender() }
 
-    func keyboardChanged(_ duration: TimeInterval, _ options: UIView.AnimationOptions) {}
+    func keyboardChanged(_ duration: TimeInterval, _ options: UIView.AnimationOptions) { navigationController?.view.setNeedsLayout() }
 
     func edit(_ post: Post) { present(FormViewController.sheet(.edit(post), over: self), animated: true) }
 

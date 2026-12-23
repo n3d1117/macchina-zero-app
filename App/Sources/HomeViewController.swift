@@ -51,14 +51,7 @@ final class HomeViewController: CanvasViewController {
         screen.loadNext = { [weak self] path in self?.load(path) }
         screen.logIn = { [weak self] in self?.logIn() }
         screen.showAccount = { [weak self] in self?.showAccount() }
-        screen.logOut = { [weak self] in
-            guard let view = self?.view else { return }
-            Dialog.show(in: view.window ?? view, title: "Log out?", paragraphs: [[Markdown.Span(text: "You’ll need your access key to log in again.")]],
-                        actions: [Dialog.Action(title: "Cancel"), Dialog.Action(title: "Log out") {
-                            self?.navigationController?.popToRootViewController(animated: true)
-                            Session.shared.logOut()
-                        }])
-        }
+        screen.logOut = { [weak self] in self?.confirmLogOut() }
         screen.open = { [weak self] item in
             switch item {
             case .story(var story):
@@ -254,7 +247,7 @@ final class HomeViewController: CanvasViewController {
 
     override var community: String { path.hasPrefix("/s/") ? String(path.dropFirst(3).split(separator: "?")[0]) : "" }
 
-    override var typing: (field: TextArea, bottom: CGFloat)? { screen.typing }
+    override var typing: (field: any FormField, bottom: CGFloat)? { screen.typing }
 
     override func postsChanged(_ story: Int, isStory: Bool) {
         guard hasAppeared, search == nil, isStory || ["/comments", "/activity", "/saved"].contains(path) || path.hasPrefix("/replies") || path.hasPrefix("/u/") || path.hasSuffix("?show=comments") else { return }

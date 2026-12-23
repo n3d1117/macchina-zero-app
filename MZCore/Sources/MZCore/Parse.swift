@@ -12,6 +12,11 @@ public enum MZParser {
     public static func editForm(_ html: some Collection<UInt8>) throws(ParseError) -> EditForm { try gated(html) { p throws(ParseError) in try p.editForm() } }
     public static func version(_ html: some Collection<UInt8>) throws(ParseError) -> Int { try run(html) { p throws(ParseError) in try p.version() } }
 
+    public static func account(_ html: some Collection<UInt8>) throws(ParseError) -> AccountPage { try gated(html) { p throws(ParseError) in try p.account() } }
+    public static func ledger(_ html: some Collection<UInt8>) throws(ParseError) -> LedgerPage { try gated(html) { p throws(ParseError) in try p.ledgerPage() } }
+    static func keyOffer(_ html: some Collection<UInt8>) throws(ParseError) -> KeyOffer { try run(html) { p throws(ParseError) in try p.keyOffer() } }
+    static func telegramLink(_ html: some Collection<UInt8>) throws(ParseError) -> TelegramLink { try run(html) { p throws(ParseError) in try p.telegramLink() } }
+
     private static func gated<T>(_ html: some Collection<UInt8>, _ body: (inout PageParser) throws(ParseError) -> T) throws(ParseError) -> T {
         do throws(ParseError) { return try run(html, body) } catch { throw rules(html).map(ParseError.rules) ?? error }
     }

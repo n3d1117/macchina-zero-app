@@ -342,7 +342,7 @@ final class ThreadScreen: CanvasPage {
     }
 
     /// The form being typed in, and where it ends in the scroll view.
-    var typing: (field: TextArea, bottom: CGFloat)? {
+    var typing: (field: any FormField, bottom: CGFloat)? {
         if let composer, composer.field.isFirstResponder { return (composer.field, safeArea.top + push + commentsTop - 15) }
         guard let reply, reply.field.isFirstResponder else { return nil }
         return (reply.field, reply.field.frame.minY + reply.height(reply.field.frame.width, zoom) - reply.layout(reply.field.frame.width, zoom).field.minY)

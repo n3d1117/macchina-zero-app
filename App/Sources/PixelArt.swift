@@ -24,6 +24,12 @@ nonisolated enum Icon: String {
     case moon = "M6 1h3v1H8v1H7v5h1v1h1v1h5V9h1v2h-1v1h-1v1h-1v1h-2v1H5v-1H3v-2H2v-2H1V6h1V4h1V3h1V2h2zM12 1h1v2h2v1h-2v2h-1V4h-2V3h2z"
     case chevron = "M3 5h10v2h-2v2H9v2H7V9H5V7H3z"
     case chevronUp = "M7 5h2v2h2v2h2v2H3V9h2V7h2z"
+    case pencil = "M11 1h2v1h1v1h1v2h-1v1h-1L10 3V2h1zM9 4l3 3-7 7-4 1 1-4zm-6 7v2h2z"
+    case fill = "M4 1h2v2l1-1 6 6-6 6H5L0 9V8l4-4zm0 6L2 9h8l1-1-4-4-1 1v3H4zm9 3h1v2h1v3h-3v-3h1z"
+    case pick = "M12 1h2v1h1v2l-3 3 1 1-1 1-1-1-6 6H3l-2 1 1-4 6-6-1-1 1-1 1 1zM4 11v1h1l5-5-1-1z"
+    case mirror = "M7 1h2v14H7zM5 3v10H1V9h1V7h1V5h1V3zm6 0h1v2h1v2h1v2h1v4h-4z"
+    case closed = "M1 1L15 8L1 15z"
+    case opened = "M1 1L15 1L8 15z"
     case check = "M2 7h2v2h2V7h2V5h2V3h4v2h-2v2H10v2H8v2H6v2H4V11H2z"
 }
 
@@ -194,18 +200,24 @@ nonisolated enum PixelArt {
 
     private static func path(_ d: some StringProtocol) -> CGPath {
         let path = CGMutablePath(), bytes = Array(d.utf8)
-        var i = 0, at = CGPoint.zero, start = CGPoint.zero
+        var i = 0, at = CGPoint.zero, start = CGPoint.zero, command = UInt8(ascii: "M")
         func number() -> CGFloat {
             while i < bytes.count, bytes[i] == 0x20 || bytes[i] == 0x2c { i += 1 }
             let from = i
-            while i < bytes.count, bytes[i] == 0x2d || bytes[i] == 0x2e || (0x30...0x39).contains(bytes[i]) { i += 1 }
+            while i < bytes.count, bytes[i] == 0x2d && i == from || bytes[i] == 0x2e || (0x30...0x39).contains(bytes[i]) { i += 1 }
             return CGFloat(Double(String(decoding: bytes[from..<i], as: UTF8.self)) ?? 0)
         }
         while i < bytes.count {
-            let command = bytes[i]
-            i += 1
+            // A number right after a segment repeats its command.
+            if bytes[i] != 0x20, bytes[i] != 0x2d, !(0x30...0x39).contains(bytes[i]) {
+                command = bytes[i]
+                i += 1
+            }
             switch command {
             case UInt8(ascii: "M"): at = CGPoint(x: number(), y: number()); start = at; path.move(to: at); continue
+            case UInt8(ascii: "m"): at = CGPoint(x: at.x + number(), y: at.y + number()); start = at; path.move(to: at); continue
+            case UInt8(ascii: "l"): at = CGPoint(x: at.x + number(), y: at.y + number())
+            case UInt8(ascii: "L"): at = CGPoint(x: number(), y: number())
             case UInt8(ascii: "h"): at.x += number()
             case UInt8(ascii: "H"): at.x = number()
             case UInt8(ascii: "v"): at.y += number()

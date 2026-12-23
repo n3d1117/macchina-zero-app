@@ -216,6 +216,9 @@ struct PageTests {
     @Test func moderatorBadgeBelongsToEachPost() throws {
         let page = try MZParser.profile(Array(profile.utf8))
         #expect(page.profile.spentIsMinimum)
+        #expect(!page.profile.isOwn)
+        let own = profile.replacingOccurrences(of: "<div aria-label=", with: #"<a href="/account">Edit profile</a><div aria-label="#)
+        #expect(try MZParser.profile(Array(own.utf8)).profile.isOwn)
         #expect(page.feed.stories.map(\.author.isModerator) == [true, false])
         #expect(page.feed.stories.allSatisfy { $0.author.avatar != nil })
     }
@@ -396,5 +399,65 @@ struct PostingTests {
             _ = try stream.feed(Array(page.utf8))
             try stream.finish()
         }
+    }
+}
+
+private func accountPage(editor: Bool = true, form: Bool = true, balance: Int = 42) -> String {
+    let art = "c" + String(repeating: "2", count: 256)
+    return #"<div class="tools"><button data-csrf="token"></button><a class="login" href="/account">"# + avatar + #"<span>remo</span><b data-balance>\#(balance)</b></a></div>"#
+        + #"<section class="panel account"><div class="panel-heading"><div class="panel-links"><a href="/saved">Saved</a></div></div><div class="account-overview">"# + byline("remo")
+        + #"<div class="panel-links"><a href="/founders?sub=retro">Your nomination for /retro</a></div></div>"#
+        + (editor ? #"<form id="avatar-editor" data-original-art="\#(art)"><input name="previous" value="">"# : "")
+        + #"<section class="account-moderation"><div class="panel-links"><a href="/review">Review reports (2)</a><a href="/admins">Admins</a></div></section>"#
+        + #"<div class="account-settings"><h2 id="public-profile">Public profile</h2>"#
+        + (form ? #"<form class="stack" id="profile-form"><input name="version" value="3"><textarea name="bio" rows="2">a &lt;b&gt;</textarea><input name="website" type="url" value="https://a.org/?a=1&amp;b"></form>"# : "")
+        + #"<h2>Recent streetcred</h2><p>Earned today <strong>12 / 100</strong> · Daily limit reached. Resets</p><table class="ledger"><tbody>"#
+        + #"<tr><td title="19 Dec 2026, 17:49 UTC">1h ago</td><td>Posted <a href="/item/7/x">comment</a></td><td><b class="spent">-1</b></td><td>42</td></tr>"#
+        + #"<tr><td title="UTC date only">18 Dec 2026</td><td>Mined by reading </td><td><b class="gain">+5</b></td><td>43</td></tr>"#
+        + #"<tr><td title="18 Dec 2026, 00:00 UTC">1d ago</td><td>Nothing </td><td>0</td><td>38</td></tr></tbody></table>"#
+        + #"<h2 id="story-links">Story links</h2>"#
+        + #"<section class="account-security"><form action="/telegram/link"></form></section></div>"#
+}
+
+struct AccountTests {
+    @Test func account() throws {
+        let page = try MZParser.account(Array(accountPage().utf8))
+        #expect(page.name == "remo")
+        #expect(page.csrf == "token")
+        #expect(page.balance == 42)
+        #expect(page.avatar != nil)
+        #expect(page.notices == [.init(title: "Your nomination for /retro", path: "/founders?sub=retro")])
+        #expect(page.moderation.map(\.path) == ["/review", "/admins"])
+        #expect(page.drawing?.stored == "")
+        #expect(page.drawing?.original.cells == Array(repeating: 2, count: 256))
+        #expect(page.profile == .init(version: "3", bio: "a <b>", website: "https://a.org/?a=1&b"))
+        #expect(page.telegram == .available)
+        #expect(page.ledger.earned == 12)
+        #expect(page.ledger.limit == 100)
+        #expect(page.ledger.isLimited)
+        try #require(page.ledger.entries.count == 3)
+        #expect(page.ledger.entries.map(\.amount) == [-1, 5, 0])
+        #expect(page.ledger.entries.map(\.balance) == [42, 43, 38])
+        #expect(page.ledger.entries.map(\.isDayOnly) == [false, true, false])
+        #expect(page.ledger.entries[0].link == .init(title: "comment", path: "/item/7/x"))
+        #expect(page.ledger.entries[1].reason == "Mined by reading")
+        #expect(page.ledger.entries[1].time == 1_797_552_000)
+    }
+
+    @Test func held() throws {
+        let page = accountPage()
+        let account = page.replacing(#"<h2 id="story-links">"#, with: #"<p>Another 250 streetcred is held for <a href="/communities">community proposals</a>.</p><h2 id="story-links">"#)
+        #expect(try MZParser.account(Array(account.utf8)).held == 250)
+        #expect(try MZParser.account(Array(page.utf8)).held == 0)
+        let history = page.replacing("<p>Earned today", with: #"<p>Available <strong>42 <img class="coin"></strong> · 250 held</p><p>Earned today"#)
+        #expect(try MZParser.ledger(Array(history.utf8)).held == 250)
+        #expect(try MZParser.ledger(Array(page.utf8)).held == 0)
+    }
+
+    @Test func lockedAccount() throws {
+        let page = try MZParser.account(Array(accountPage(editor: false, form: false).utf8))
+        #expect(page.drawing == nil)
+        #expect(page.profile == nil)
+        #expect(page.ledger.entries.count == 3)
     }
 }

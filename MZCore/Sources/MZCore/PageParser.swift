@@ -226,6 +226,7 @@ struct PageParser {
         var profile = Profile(author: author, joined: joined, storyCount: stories, commentCount: comments, spent: spent,
                               spentIsMinimum: s.pos < s.end && s[s.pos] == UInt8(ascii: "+"), moderates: [])
         guard let end = s.find("aria-label=\"Profile posts\"", from: s.pos) else { throw .missing("Profile posts", offset: s.pos) }
+        profile.isOwn = s.find("<a href=\"/account\">Edit profile", from: s.pos, to: end) != nil
         if let bio = s.find("<div class=\"bio\">", from: s.pos, to: end), let close = s.find("</div>", from: bio, to: end) {
             var b = s.slice(bio, close)
             if b.skip("<p dir=\"auto\">") { profile.bio = s.text(try b.take(until: "</p>")) }
@@ -275,6 +276,130 @@ struct PageParser {
             names.append(s.text(try s.take(until: "\"")))
         }
         return names
+    }
+
+    // MARK: Account
+
+    mutating func account() throws(ParseError) -> AccountPage {
+        guard case .member(let viewer) = try viewer() else { throw .missing("account", offset: s.pos) }
+        try s.require("<section class=\"panel account\">")
+        try s.require("<div class=\"account-overview\">")
+        guard let settings = s.find("<div class=\"account-settings\">", from: s.pos) else { throw .missing("account-settings", offset: s.pos) }
+        let overview = s.pos, picture = try avatar()
+        var notices: [AccountPage.Link] = [], drawing: AccountPage.Drawing?
+        let moderation = s.find("<section class=\"account-moderation\">", from: overview, to: settings)
+        let editor = s.find("<form id=\"avatar-editor\"", from: overview, to: settings)
+        if let links = s.find("<div class=\"panel-links\">", from: s.pos, to: editor ?? moderation ?? settings) { notices = try self.links(links) }
+        if let editor {
+            s.pos = editor
+            try s.require("data-original-art=\"")
+            let art = s.text(try s.take(until: "\""))
+            try s.require("name=\"previous\" value=\"")
+            let stored = s.text(try s.take(until: "\""))
+            guard let original = Artwork(art), stored.isEmpty || Artwork(stored) != nil else { throw .missing("avatar", offset: editor) }
+            drawing = .init(stored: stored, original: original)
+        }
+        let powers = try moderation.map { m throws(ParseError) in try links(m) } ?? []
+        s.pos = settings
+        var profile: AccountPage.ProfileForm?
+        try s.require("id=\"public-profile\"")
+        let recent = s.find("<h2>Recent streetcred</h2>", from: s.pos)
+        guard let recent else { throw .missing("Recent streetcred", offset: s.pos) }
+        if s.find("<form class=\"stack\" id=\"profile-form\"", from: s.pos, to: recent) != nil {
+            try s.require("name=\"version\" value=\"")
+            let version = s.text(try s.take(until: "\""))
+            try s.require("<textarea name=\"bio\"")
+            try s.require(">")
+            let bio = s.text(try s.take(until: "</textarea>"))
+            try s.require("name=\"website\" type=\"url\" value=\"")
+            profile = .init(version: version, bio: bio, website: s.text(try s.take(until: "\"")))
+        }
+        s.pos = recent
+        let ledger = try ledger()
+        guard let stories = s.find("id=\"story-links\"", from: s.pos) else { throw .missing("story-links", offset: s.pos) }
+        let gift = s.find("one-time welcome gift", from: s.pos, to: stories) != nil, founder = s.find("action=\"/send\"", from: s.pos, to: stories) != nil
+        var held = 0
+        if let note = s.find("<p>Another ", from: s.pos, to: stories) {
+            s.pos = note + 11
+            held = try s.integer()
+        }
+        s.pos = stories
+        try s.require("account-security")
+        let telegram: AccountPage.Telegram = s.find("action=\"/telegram/unlink\"", from: s.pos) != nil ? .linked : s.find("action=\"/telegram/link\"", from: s.pos) != nil ? .available : .unavailable
+        return AccountPage(name: viewer.name, avatar: picture, balance: viewer.balance, csrf: viewer.csrf, notices: notices, moderation: powers, drawing: drawing, profile: profile,
+                           ledger: ledger, held: held, hasWelcomeGift: gift, isFounder: founder, telegram: telegram)
+    }
+
+    mutating func ledgerPage() throws(ParseError) -> LedgerPage {
+        guard case .member(let viewer) = try viewer() else { throw .missing("account", offset: s.pos) }
+        var held = 0
+        if let top = s.find("Available <strong>", from: s.pos), let end = s.find("</p>", from: top), let note = s.find("</strong> · ", from: top, to: end) {
+            s.pos = note + "</strong> · ".utf8.count
+            held = try s.integer()
+        }
+        let ledger = try ledger(), pages = try pager()
+        return LedgerPage(ledger: ledger, balance: viewer.balance, held: held, previous: pages.previous, next: pages.next)
+    }
+
+    /// The links of a `panel-links` row.
+    private func links(_ from: Int) throws(ParseError) -> [AccountPage.Link] {
+        guard let close = s.find("</div>", from: from) else { throw .missing("</div>", offset: from) }
+        var row = s.slice(from, close), links: [AccountPage.Link] = []
+        while row.skip("<a href=\"") {
+            let path = s.text(try row.take(until: "\""))
+            try row.require(">")
+            links.append(.init(title: s.text(try row.take(until: "</a>")), path: path))
+        }
+        return links
+    }
+
+    private mutating func ledger() throws(ParseError) -> Ledger {
+        try s.require("Earned today <strong>")
+        let earned = try s.integer()
+        try s.require(" / ")
+        let limit = try s.integer(), line = try s.take(until: "</p>")
+        var ledger = Ledger(earned: earned, limit: limit, isLimited: s.find("Daily limit reached", from: line.lowerBound, to: line.upperBound) != nil, entries: [])
+        guard s.skip("<table class=\"ledger\"") else { return ledger }
+        let body = try s.take(until: "</table>")
+        var rows = s.slice(body.lowerBound, body.upperBound)
+        while rows.skip("<td title=\"") {
+            let title = try rows.take(until: "\">"), shown = try rows.take(until: "</td>"), timed = s.date(title)
+            guard let time = timed ?? s.date(shown) else { throw .missing("transaction date", offset: title.lowerBound) }
+            try rows.require("<td>")
+            let activity = try rows.take(until: "</td>")
+            var link: AccountPage.Link?, words = activity
+            if let anchor = s.find("<a href=\"", from: activity.lowerBound, to: activity.upperBound) {
+                words = activity.lowerBound..<anchor
+                var a = s.slice(anchor + 9, activity.upperBound)
+                let path = s.text(try a.take(until: "\""))
+                try a.require(">")
+                link = .init(title: s.text(try a.take(until: "</a>")), path: path)
+            }
+            try rows.require("<td>")
+            let change = try rows.take(until: "</td>")
+            var amount = s.slice(change.lowerBound, change.upperBound)
+            _ = amount.skip("\">")
+            if amount.has("+", at: amount.pos) { amount.pos += 1 }
+            try rows.require("<td>")
+            var reason = Substring(s.text(words))
+            while reason.last?.isWhitespace == true { reason.removeLast() }
+            ledger.entries.append(.init(time: time, isDayOnly: timed == nil, reason: String(reason), link: link, amount: try amount.integer(), balance: try rows.integer()))
+        }
+        return ledger
+    }
+
+    mutating func keyOffer() throws(ParseError) -> KeyOffer {
+        try s.require("<textarea id=\"secret\"")
+        try s.require(">")
+        let key = s.text(try s.take(until: "</textarea>"))
+        try s.require("name=\"confirmation\" value=\"")
+        return KeyOffer(key: key, confirmation: s.text(try s.take(until: "\"")))
+    }
+
+    mutating func telegramLink() throws(ParseError) -> TelegramLink {
+        try s.require("<a href=\"https://t.me/")
+        let bot = s.text(try s.take(until: "?start="))
+        return TelegramLink(bot: bot, secret: s.text(try s.take(until: "\"")))
     }
 
     mutating func communities() throws(ParseError) -> CommunitiesPage {

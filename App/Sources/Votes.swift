@@ -170,6 +170,7 @@ final class Toast: NSObject, ZeroKitIOSPageController {
         lines = atlas.wrapLines(text: message, role: .regular, sizePt: size, maxWidthPt: room).map(\.text)
         place()
         canvas.isHidden = false
+        canvas.isUserInteractionEnabled = undo != nil
         canvas.requestRender()
         UIAccessibility.post(notification: .announcement, argument: message)
         hiding?.cancel()

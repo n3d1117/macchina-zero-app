@@ -19,7 +19,7 @@ struct FormLayout {
 
     var flow: Flow
     let x, width: CGFloat
-    private(set) var fields: [(field: TextArea, rect: CGRect)] = []
+    private(set) var fields: [(field: any FormField, rect: CGRect)] = []
     private(set) var controls: [(control: Control, rect: CGRect)] = []
     private(set) var links: [Link] = []
     private(set) var labels: [(text: String, rect: CGRect, role: AXRole)] = []
@@ -53,7 +53,7 @@ struct FormLayout {
         return x + wide
     }
 
-    mutating func field(_ field: TextArea, height: CGFloat) {
+    mutating func field(_ field: any FormField, height: CGFloat) {
         field.style(zoom)
         fields.append((field, CGRect(x: x, y: flow.y, width: width, height: height.rounded())))
         flow.y += height.rounded()
@@ -462,7 +462,7 @@ final class FormViewController: CanvasViewController {
         }
     }
 
-    override var typing: (field: TextArea, bottom: CGFloat)? { screen.fields.first(where: \.isFirstResponder).map { ($0, $0.frame.maxY + 8) } }
+    override var typing: (field: any FormField, bottom: CGFloat)? { screen.fields.first(where: \.isFirstResponder).map { ($0, $0.frame.maxY + 8) } }
 
     // MARK: Actions
 

@@ -23,7 +23,7 @@ Compared to the website, the app adds:
 - Dynamic Type and VoiceOver support
 - Automatic light/dark theme
 
-You can also log in with your Macchina Zero account to vote, react, comment, submit stories, save posts and read your replies, and mint streetcred while you read, with the same rules as the website.
+You can also log in with your Macchina Zero account to vote, react, comment, submit stories, save posts, read your replies and edit your profile, pixel-art avatar editor included, and mint streetcred while you read, with the same rules as the website.
 
 ## How it works
 

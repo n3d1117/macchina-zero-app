@@ -376,7 +376,7 @@ final class WriterViewController: CanvasViewController {
         canvas.requestRender()
     }
 
-    override var typing: (field: TextArea, bottom: CGFloat)? { screen.fields.first(where: \.isFirstResponder).map { ($0, $0.frame.maxY) } }
+    override var typing: (field: any FormField, bottom: CGFloat)? { screen.fields.first(where: \.isFirstResponder).map { ($0, $0.frame.maxY) } }
 
     override func revealCaret(animated: Bool = false) {
         if screen.wantsRoom, !scrollView.isTracking { return scrollView.setContentOffset(CGPoint(x: 0, y: screen.reach), animated: true) }

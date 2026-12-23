@@ -36,7 +36,7 @@ nonisolated enum Fonts {
 }
 
 nonisolated struct StoryRow {
-    enum Tone { case ink, muted, active, paper, voted, night }
+    enum Tone { case ink, muted, active, paper, voted, night, gain }
 
     struct Text {
         var string: String

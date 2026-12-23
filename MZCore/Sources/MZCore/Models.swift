@@ -228,6 +228,8 @@ public struct Profile: Sendable, Hashable {
     public var website: String?
     /// An empty string is Home.
     public var moderates: [String]
+    /// Whether the viewer can edit it.
+    public var isOwn = false
 }
 
 public struct ProfilePage: Sendable, Hashable {
@@ -266,6 +268,82 @@ public struct Account: Sendable, Hashable {
     /// The communities in the header menu, in the site's order.
     public var followed: [String]
     public var unread = 0
+}
+
+/// The member's `/account` page.
+public struct AccountPage: Sendable, Hashable {
+    public enum Telegram: Sendable, Hashable { case unavailable, available, linked }
+
+    public struct Link: Sendable, Hashable {
+        public var title: String
+        public var path: String
+    }
+
+    public var name: String
+    public var avatar: Avatar?
+    public var balance: Int
+    public var csrf: String
+    /// Nominations and privacy requests.
+    public var notices: [Link] = []
+    public var moderation: [Link] = []
+    /// Nil once a moderator has disabled avatar editing.
+    public var drawing: Drawing?
+    /// Nil once a moderator has disabled profile editing.
+    public var profile: ProfileForm?
+    public var ledger: Ledger
+    public var held = 0
+    public var hasWelcomeGift = false
+    public var isFounder = false
+    public var telegram: Telegram
+
+    public struct Drawing: Sendable, Hashable {
+        /// What the site stores, which a save must name. Empty for the default.
+        public var stored: String
+        public var original: Artwork
+    }
+
+    public struct ProfileForm: Sendable, Hashable {
+        public var version: String
+        public var bio: String
+        public var website: String
+    }
+}
+
+public struct Ledger: Sendable, Hashable {
+    public struct Entry: Sendable, Hashable {
+        /// Unix seconds.
+        public var time: Int
+        public var isDayOnly: Bool
+        public var reason: String
+        public var link: AccountPage.Link?
+        public var amount: Int
+        public var balance: Int
+    }
+
+    public var earned: Int
+    public var limit: Int
+    public var isLimited: Bool
+    public var entries: [Entry]
+}
+
+public struct LedgerPage: Sendable, Hashable {
+    public var ledger: Ledger
+    public var balance: Int
+    public var held: Int
+    public var previous: String?
+    public var next: String?
+}
+
+/// A new access key, which counts once the member confirms having saved it.
+public struct KeyOffer: Sendable, Hashable {
+    public var key: String
+    let confirmation: String
+}
+
+/// What links a Telegram chat, for ten minutes.
+public struct TelegramLink: Sendable, Hashable {
+    public var bot: String
+    public var secret: String
 }
 
 public enum Viewer: Sendable, Hashable {

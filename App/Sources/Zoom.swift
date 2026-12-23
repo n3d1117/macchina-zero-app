@@ -3,6 +3,7 @@ import UIKit
 nonisolated struct Zoom: Equatable, Sendable {
     let text: CGFloat
 
+    init(text: CGFloat) { self.text = text }
     init(_ traits: UITraitCollection) { text = UIFontMetrics.default.scaledValue(for: 100, compatibleWith: traits) / 100 }
 
     var isStacked: Bool { text > 1.5 }

@@ -39,7 +39,7 @@ final class Session {
     private var isBusy = false
     private var ticking: Task<Void, Never>?
 
-    private var cookie: HTTPCookie? { HTTPCookieStorage.shared.cookies(for: MZClient.site)?.first { $0.name == MZClient.sessionCookie } }
+    var cookie: HTTPCookie? { HTTPCookieStorage.shared.cookies(for: MZClient.site)?.first { $0.name == MZClient.sessionCookie } }
     /// Changes with every login and logout, so late pages from another session can be told apart. The cookie can't: the server replaces it daily.
     private(set) var epoch = 0
     private var solving: Task<String?, Never>?
@@ -103,10 +103,23 @@ final class Session {
         Task { try? await MZClient(cookies: nil).logOut(csrf: account.csrf, session: cookie.value) }
     }
 
+    /// Keeps the cookie the site replaced on one of its own pages.
+    func renew(_ cookie: HTTPCookie) {
+        if self.cookie != nil, self.cookie?.value != cookie.value { HTTPCookieStorage.shared.setCookie(cookie) }
+    }
+
+    /// The site has already ended this session.
+    func ended() {
+        StoryForm.forget()
+        FormViewController.forget()
+        forget()
+    }
+
     private func forget() {
         epoch += 1
         solving?.cancel()
         Composer.forget()
+        AccountViewController.forget()
         if let cookie { HTTPCookieStorage.shared.deleteCookie(cookie) }
         state = .guest
         mining = nil

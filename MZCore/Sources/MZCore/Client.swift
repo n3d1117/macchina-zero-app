@@ -221,6 +221,48 @@ public struct MZClient: Sendable {
         _ = try await write("/account/comments", [("csrf", rules.csrf), ("next", "/"), ("accept", rules.version)])
     }
 
+    // MARK: Account
+
+    public func account() async throws -> AccountPage { try MZParser.account(try await load("/account")) }
+    public func ledger(_ path: String) async throws -> LedgerPage { try MZParser.ledger(try await load(path)) }
+
+    /// Replaces the avatar the member saw when the drawing started.
+    public func saveAvatar(_ art: Artwork, replacing stored: String, csrf: String) async throws {
+        _ = try await answer("/account/avatar", [("csrf", csrf), ("action", "save"), ("previous", stored), ("art", art.code)], status: 204)
+    }
+
+    public func saveProfile(bio: String, website: String, version: String, csrf: String) async throws {
+        _ = try await write("/account/profile", [("csrf", csrf), ("version", version), ("action", "save"), ("bio", bio), ("website", website)])
+    }
+
+    /// The member's data as JSON.
+    public func export(key: String, csrf: String) async throws -> Data { try await answer("/account/export", [("csrf", csrf), ("key", key)], type: "application/json") }
+
+    public func newKey(replacing key: String, csrf: String) async throws -> KeyOffer {
+        try MZParser.keyOffer(try await answer("/rotate", [("csrf", csrf), ("key", key)]))
+    }
+
+    /// Signs out every other session. The answer carries this one's new cookie.
+    public func confirm(_ offer: KeyOffer, csrf: String) async throws {
+        _ = try await write("/rotate/confirm", [("csrf", csrf), ("confirmation", offer.confirmation), ("saved", "yes")])
+    }
+
+    public func logOutEverywhere(key: String, csrf: String) async throws { _ = try await write("/logout", [("csrf", csrf), ("scope", "all"), ("key", key)]) }
+
+    public func linkTelegram(csrf: String) async throws -> TelegramLink { try MZParser.telegramLink(try await answer("/telegram/link", [("csrf", csrf)])) }
+    public func confirmTelegram(code: String, key: String, csrf: String) async throws { _ = try await write("/telegram/confirm", [("csrf", csrf), ("code", code), ("key", key)]) }
+    public func unlinkTelegram(key: String, csrf: String) async throws { _ = try await write("/telegram/unlink", [("csrf", csrf), ("key", key)]) }
+
+    /// A form that answers with what it made, or an error page.
+    private func answer(_ path: String, _ form: [(String, String)], status: Int = 200, type: String? = nil) async throws -> Data {
+        let (data, response) = try await send(path, form, delegate: Landing())
+        guard response.statusCode == status, type == nil || response.mimeType == type else {
+            if let notice = MZParser.notice(data) { throw ClientError.refused(notice) }
+            throw ClientError.status(response.statusCode)
+        }
+        return data
+    }
+
     private static func check(_ data: Data, _ response: URLResponse) throws {
         guard let status = (response as? HTTPURLResponse)?.statusCode, status != 200 else { return }
         if let notice = MZParser.notice(data) { throw ClientError.refused(notice) }

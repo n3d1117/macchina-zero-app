@@ -11,6 +11,7 @@ extension Theme {
         case .paper: paper
         case .voted: voted
         case .night: Theme.night
+        case .gain: paper == Theme.light.paper ? Color(0x137053) : Theme.mint
         }
     }
 }

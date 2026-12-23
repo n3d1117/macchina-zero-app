@@ -101,7 +101,7 @@ final class ThreadViewController: CanvasViewController {
         load()
     }
 
-    override var typing: (field: TextArea, bottom: CGFloat)? { screen?.typing }
+    override var typing: (field: any FormField, bottom: CGFloat)? { screen?.typing }
 
     override func formChanged() {
         screen?.formChanged()

@@ -12,7 +12,71 @@ extension UIColor {
 }
 
 /// A form field. The system edits and draws its text, over a box drawn in Metal.
-final class TextArea: UITextView, UITextViewDelegate {
+protocol FormField: UIView {
+    /// The caret moved or the text changed, so it may need scrolling into view.
+    var moved: () -> Void { get set }
+    func style(_ zoom: Zoom)
+    func draw(_ pen: Pen, _ box: CGRect, isEnabled: Bool)
+    /// The caret in the coordinates of the page's scroll view.
+    func caret(in view: UIView) -> CGRect?
+}
+
+extension Pen {
+    func field(_ box: CGRect, isFocused: Bool, isEnabled: Bool) {
+        if isFocused {
+            fill(box.insetBy(dx: -5, dy: -5), TextArea.focus)
+            fill(box.insetBy(dx: -2, dy: -2), theme.paper)
+        }
+        fill(box, isFocused ? theme.active : theme.border)
+        fill(box.insetBy(dx: 1, dy: 1), isEnabled ? theme.paper : theme.tint)
+    }
+}
+
+/// A single-line field for an access key or a code.
+final class KeyField: UITextField, UITextFieldDelegate, FormField {
+    var moved: () -> Void = {}
+    var submitted: () -> Void = {}
+    var limit = 64
+
+    init(label: String, isCode: Bool = false) {
+        super.init(frame: .zero)
+        isSecureTextEntry = !isCode
+        textContentType = isCode ? .oneTimeCode : .password
+        keyboardType = isCode ? .numberPad : .asciiCapable
+        autocorrectionType = .no
+        autocapitalizationType = .none
+        returnKeyType = .go
+        textColor = .theme(\.ink)
+        tintColor = .theme(\.active)
+        accessibilityLabel = label
+        delegate = self
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    var content: String { (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    override func textRect(forBounds bounds: CGRect) -> CGRect { bounds.insetBy(dx: 12, dy: 0) }
+    override func editingRect(forBounds bounds: CGRect) -> CGRect { textRect(forBounds: bounds) }
+
+    func style(_ zoom: Zoom) { font = .systemFont(ofSize: zoom(16)) }
+    func caret(in view: UIView) -> CGRect? { convert(bounds, to: view) }
+    func draw(_ pen: Pen, _ box: CGRect, isEnabled: Bool) { pen.field(box, isFocused: isFirstResponder, isEnabled: isEnabled) }
+
+    func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
+        (text ?? "").utf16.count - range.length + string.utf16.count <= limit && (isSecureTextEntry || string.allSatisfy { ("0"..."9").contains($0) })
+    }
+
+    func textFieldDidBeginEditing(_ textField: UITextField) { moved() }
+    func textFieldDidEndEditing(_ textField: UITextField) { moved() }
+
+    func textFieldShouldReturn(_ textField: UITextField) -> Bool {
+        submitted()
+        return false
+    }
+}
+
+final class TextArea: UITextView, UITextViewDelegate, FormField {
     static let focus = Color(0xe27546)
     var limit = Int.max
     var isSingleLine = false
@@ -20,7 +84,6 @@ final class TextArea: UITextView, UITextViewDelegate {
     var leading: CGFloat = 1.45
     var placeholder = ""
     var edited: () -> Void = {}
-    /// The caret moved or the text changed, so it may need scrolling into view.
     var moved: () -> Void = {}
     var submitted: () -> Void = {}
     private var zoom: Zoom?
@@ -73,7 +136,6 @@ final class TextArea: UITextView, UITextViewDelegate {
 
     func fitted(_ width: CGFloat) -> CGFloat { sizeThatFits(CGSize(width: width, height: .greatestFiniteMagnitude)).height.rounded(.up) }
 
-    /// The caret in the coordinates of the page's scroll view.
     func caret(in view: UIView) -> CGRect? {
         guard let end = selectedTextRange?.end, case let rect = caretRect(for: end), rect.maxY.isFinite else { return nil }
         let shown = convert(rect, to: view).intersection(convert(bounds, to: view))
@@ -82,12 +144,7 @@ final class TextArea: UITextView, UITextViewDelegate {
 
     func draw(_ pen: Pen, _ box: CGRect, isEnabled: Bool = true) {
         let theme = pen.theme, zoom = zoom ?? Zoom(traitCollection)
-        if isFirstResponder {
-            pen.fill(box.insetBy(dx: -5, dy: -5), Self.focus)
-            pen.fill(box.insetBy(dx: -2, dy: -2), theme.paper)
-        }
-        pen.fill(box, isFirstResponder ? theme.active : theme.border)
-        pen.fill(box.insetBy(dx: 1, dy: 1), isEnabled ? theme.paper : theme.tint)
+        pen.field(box, isFocused: isFirstResponder, isEnabled: isEnabled)
         guard content.isEmpty, !placeholder.isEmpty else { return }
         let size = zoom(16), role: FontRole = isMono ? .mono : .regular
         if lines?.key != placeholder || lines?.width != box.width || lines?.zoom != zoom {
@@ -156,6 +213,8 @@ struct Control {
     }
 
     func draw(_ pen: Pen, _ rect: CGRect, _ zoom: Zoom, z: Int = 3) {
+        // A title too long for the screen shrinks to fit.
+        let wide = width(zoom), zoom = wide > rect.width + 1 ? Zoom(text: zoom.text * max(0.1, (rect.width - padding * 2) / (wide - padding * 2))) : zoom
         var pen = pen
         let theme = pen.theme, size = zoom(14), isGray = isGray && !isEnabled, ink = isGray ? theme.muted : isSecondary || isQuiet ? theme.ink : theme.paper
         pen.alpha *= isEnabled || isGray ? 1 : 0.6

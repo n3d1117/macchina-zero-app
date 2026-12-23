@@ -440,7 +440,7 @@ public final class ZeroKitIOSCanvasView: UIView, UIGestureRecognizerDelegate {
     public override var accessibilityElements: [Any]? {
         get {
             refreshAccessibility()
-            return accessibleViews + orderedAXElements
+            return accessibleViews.filter { !$0.isHidden && $0.alpha > 0 } + orderedAXElements
         }
         set {}
     }

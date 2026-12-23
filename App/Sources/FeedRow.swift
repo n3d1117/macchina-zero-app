@@ -136,6 +136,7 @@ nonisolated struct ProfileHeader {
     private(set) var external: CGPoint?
     private(set) var bar: CGFloat = 0
     private(set) var bio: CGRect?
+    private(set) var edit: CGRect?
     private(set) var tabs: [Tab] = []
     private(set) var trailing: Tab?
     private(set) var height: CGFloat = 0
@@ -250,6 +251,16 @@ nonisolated struct ProfileHeader {
                 }
                 cursor += measure(piece)
             }
+        }
+        if profile.isOwn {
+            let title = "Edit profile", w = Fonts.width(title, .regular, size)
+            cursor += 16
+            if cursor + w > x + room {
+                cursor = x
+                y += line + 7
+            }
+            text(title, cursor, middle: y + line / 2, .regular, size, .active)
+            edit = CGRect(x: cursor - 8, y: y - 6, width: w + 16, height: line + 12)
         }
         y += line
 

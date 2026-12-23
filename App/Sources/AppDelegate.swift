@@ -62,7 +62,7 @@ final class Navigation: UINavigationController, UIGestureRecognizerDelegate, UIN
         view.bringSubviewToFront(masthead.canvas)
         view.bringSubviewToFront(toast.canvas)
         for case let scrim as Dialog.Scrim in view.subviews { view.bringSubviewToFront(scrim) }
-        toast.layout(view.bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: view.safeAreaInsets.bottom, right: 0)))
+        toast.layout(view.bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: max(view.safeAreaInsets.bottom, (topViewController as? CanvasViewController)?.covered ?? 0), right: 0)))
         masthead.layout(width: view.bounds.width, inset: view.window?.safeAreaInsets.top ?? 0)
     }
 

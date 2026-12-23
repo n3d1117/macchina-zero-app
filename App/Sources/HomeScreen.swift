@@ -377,7 +377,7 @@ final class HomeScreen: CanvasPage {
         reply.place(at: CGPoint(x: c.contentX, y: inset + push + rowTop(i) + rows[i].row.commentTop + c.height(collapsed: false) + 12), width: width, zoom: c.zoom, isHidden: Dropdown.open != nil)
     }
 
-    var typing: (field: TextArea, bottom: CGFloat)? {
+    var typing: (field: any FormField, bottom: CGFloat)? {
         guard let reply, reply.field.isFirstResponder, case let width = reply.field.frame.width else { return nil }
         return (reply.field, reply.field.frame.minY + reply.height(width, zoom) - reply.layout(width, zoom).field.minY)
     }
@@ -814,6 +814,7 @@ final class HomeScreen: CanvasPage {
         }
         pen.hit("profile", CGRect(x: 0, y: y, width: width, height: header.profile == nil ? header.height : header.bar), role: .heading, label: header.label, isInteractive: false)
         if let bio = header.bio, let text = header.profile?.bio { pen.hit("bio", bio.offsetBy(dx: 0, dy: y), role: .staticText, label: text, isInteractive: false) }
+        if let edit = header.edit { link("profile.edit", MZClient.site.appending(path: "account"), edit.offsetBy(dx: 0, dy: y), label: "Edit profile", pen, z: 2) }
         for link in header.ink.links { self.link("plink.\(link.id)", link.url, link.rect.offsetBy(dx: 0, dy: y), label: link.label, pen) }
         for (n, tab) in header.tabs.enumerated() {
             pen.hit("ptab.\(n)", tab.rect.offsetBy(dx: 0, dy: y), role: .tab, label: tab.title, radius: 0, isSelected: tab.current)

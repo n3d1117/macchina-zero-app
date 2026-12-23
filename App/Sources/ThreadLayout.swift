@@ -173,7 +173,13 @@ nonisolated struct Flow {
                 if records { pieces.append(.init(source: NSRange(location: lo, length: hi - lo), start: part.plain + lo - part.range.location)) }
                 var segment = text.substring(with: NSRange(location: lo, length: hi - lo))
                 if hi == end { while segment.last?.isWhitespace == true { segment.removeLast() } }
-                let left = at(lo), right = at(hi)
+                var left = at(lo), right = at(hi)
+                if segment.unicodeScalars.contains(where: { 0x590...0x8FF ~= $0.value }) {
+                    // Right-to-left text starts at its right edge, and the mark keeps its order when drawn alone.
+                    let edges = (lo...lo + segment.utf16.count).map(at)
+                    (left, right) = (edges.min() ?? left, edges.max() ?? right)
+                    segment = "\u{200E}" + segment
+                }
                 if part.code {
                     let from = lo == part.range.location ? at(lo - 1) : left
                     ink.boxes.append(Ink.Box(rect: CGRect(x: from, y: baseline - CTFontGetAscent(codeFont) - 1, width: right - from,
