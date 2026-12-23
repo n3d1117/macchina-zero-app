@@ -128,6 +128,7 @@ final class CommunitiesScreen: CanvasPage {
     private var prepared = 0
     private var next: String?
     private var failed = false
+    private var isRetrying = false
     private var links: [String: URL] = [:]
 
     init(atlas: GlyphAtlas, scale: CGFloat, zoom: Zoom, scrollView: UIScrollView) {
@@ -144,9 +145,9 @@ final class CommunitiesScreen: CanvasPage {
         prepared = 0
     }
 
-    func loaded() { failed = false }
+    func loaded() { (failed, isRetrying) = (false, false) }
 
-    func fail() { failed = true }
+    func fail() { (failed, isRetrying) = (true, false) }
 
     private static let top = Pen.toolbarHeight(community: false)
 
@@ -167,8 +168,8 @@ final class CommunitiesScreen: CanvasPage {
     }
 
     private var message: String? {
-        if failed { return "Tap to retry" }
-        return nil
+        guard failed else { return nil }
+        return isRetrying ? "Retrying…" : "Tap to retry"
     }
 
     func step(dt: Float, viewportPt: CGSize, safeArea: UIEdgeInsets, now: CFTimeInterval) -> Bool {
@@ -250,6 +251,7 @@ final class CommunitiesScreen: CanvasPage {
         case "login": return logIn()
         case "account": return showAccount()
         case "retry":
+            isRetrying = true
             return loadNext(next ?? "/communities")
         default: break
         }
@@ -362,8 +364,10 @@ final class CommunitiesViewController: CanvasViewController {
         isRefreshing = true
         defer { isRefreshing = false }
         let epoch = Session.shared.epoch
-        guard let data = try? await client.load("/communities"), let fresh = try? await Self.parse(data) else {
+        let fresh: (page: CommunitiesPage, viewer: Viewer?)
+        do { fresh = try await Self.parse(try await client.load("/communities")) } catch {
             if directory == nil { screen.fail() }
+            askRules(error)
             return false
         }
         if let viewer = fresh.viewer { Session.shared.receive(viewer, from: epoch) }
@@ -399,6 +403,7 @@ final class CommunitiesViewController: CanvasViewController {
             } catch {
                 guard !Task.isCancelled else { return }
                 screen.fail()
+                askRules(error)
             }
             loading = nil
             canvas.requestRender()

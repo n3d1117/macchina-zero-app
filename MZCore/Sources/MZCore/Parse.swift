@@ -1,16 +1,49 @@
 import Foundation
 
 public enum MZParser {
-    public static func feed(_ html: some Collection<UInt8>) throws(ParseError) -> FeedPage { try run(html) { p throws(ParseError) in try p.feed() } }
+    public static func feed(_ html: some Collection<UInt8>) throws(ParseError) -> FeedPage { try gated(html) { p throws(ParseError) in try p.feed() } }
     public static func thread(_ html: some Collection<UInt8>) throws(ParseError) -> ThreadPage { try run(html) { p throws(ParseError) in try p.thread() } }
-    public static func profile(_ html: some Collection<UInt8>) throws(ParseError) -> ProfilePage { try run(html) { p throws(ParseError) in try p.profile() } }
-    public static func communities(_ html: some Collection<UInt8>) throws(ParseError) -> CommunitiesPage { try run(html) { p throws(ParseError) in try p.communities() } }
+    public static func profile(_ html: some Collection<UInt8>) throws(ParseError) -> ProfilePage { try gated(html) { p throws(ParseError) in try p.profile() } }
+    public static func communities(_ html: some Collection<UInt8>) throws(ParseError) -> CommunitiesPage { try gated(html) { p throws(ParseError) in try p.communities() } }
     public static func viewer(_ html: some Collection<UInt8>) throws(ParseError) -> Viewer { try run(html) { p throws(ParseError) in try p.viewer() } }
 
     public static func vote(_ html: some Collection<UInt8>) throws(ParseError) -> VoteResult { try run(html) { p throws(ParseError) in try p.vote() } }
 
-    public static func editForm(_ html: some Collection<UInt8>) throws(ParseError) -> EditForm { try run(html) { p throws(ParseError) in try p.editForm() } }
+    public static func editForm(_ html: some Collection<UInt8>) throws(ParseError) -> EditForm { try gated(html) { p throws(ParseError) in try p.editForm() } }
     public static func version(_ html: some Collection<UInt8>) throws(ParseError) -> Int { try run(html) { p throws(ParseError) in try p.version() } }
+
+    private static func gated<T>(_ html: some Collection<UInt8>, _ body: (inout PageParser) throws(ParseError) -> T) throws(ParseError) -> T {
+        do throws(ParseError) { return try run(html, body) } catch { throw rules(html).map(ParseError.rules) ?? error }
+    }
+
+    static func rules(_ html: some Collection<UInt8>) -> RulesUpdate? {
+        let page = String(decoding: Array(html), as: UTF8.self)
+        guard let form = page.firstRange(of: #"action="/account/comments""#), let main = page[..<form.lowerBound].ranges(of: "<main").last,
+              let title = page[main.upperBound...].firstMatch(of: /<h1>(.*?)<\/h1>/),
+              let csrf = page[form.upperBound...].firstMatch(of: /name="csrf" value="([^"]*)"/),
+              let button = page[form.upperBound...].firstMatch(of: /<button name="accept" value="([^"]*)">(.*?)<\/button>/) else { return nil }
+        let rest = page[form.upperBound...], end = rest.firstRange(of: "<details")?.lowerBound ?? rest.firstRange(of: "</main>")?.lowerBound ?? rest.endIndex
+        let paragraphs = rest[..<end].matches(of: /(?s)<p>(.*?)<\/p>/).map { paragraph in
+            var runs: [RulesUpdate.Run] = [], isBold = false, link: String?
+            for part in paragraph.1.matches(of: /<[^>]*>|[^<]+/) {
+                if part.0 == "<strong>" { isBold = true }
+                else if part.0 == "</strong>" { isBold = false }
+                else if part.0 == "</a>" { link = nil }
+                else if let href = part.0.firstMatch(of: /^<a [^>]*href="([^"]*)"/) { link = plain(href.1) }
+                else if !part.0.hasPrefix("<") { runs.append(.init(text: plain(part.0), isBold: isBold, link: link)) }
+            }
+            return runs
+        }
+        return RulesUpdate(title: plain(title.1), paragraphs: paragraphs, button: plain(button.2), csrf: String(csrf.1), version: String(button.1))
+    }
+
+    private static func plain(_ html: Substring) -> String {
+        var text = html.replacing(/\s+/, with: " ")
+        for (entity, char) in entities { text = text.replacing(entity, with: char) }
+        return String(text)
+    }
+
+    private static let entities = [("&rsquo;", "’"), ("&#39;", "'"), ("&#34;", "\""), ("&quot;", "\""), ("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&")]
 
     /// The text of a page's notice, as the site's toasts show it.
     public static func notice(_ html: some Collection<UInt8>) -> String? {
@@ -19,7 +52,7 @@ public enum MZParser {
         var text = String(page[start.upperBound..<end.lowerBound])
         if let link = text.range(of: "<a ") { text = String(text[..<link.lowerBound]) }
         text = text.replacing(/<[^>]*>/, with: "").replacing(/\s+/, with: " ")
-        for (entity, char) in [("&rsquo;", "’"), ("&#39;", "'"), ("&#34;", "\""), ("&quot;", "\""), ("&lt;", "<"), ("&gt;", ">"), ("&amp;", "&")] { text = text.replacing(entity, with: char) }
+        for (entity, char) in entities { text = text.replacing(entity, with: char) }
         text = text.trimmingCharacters(in: .whitespaces)
         return text.isEmpty ? nil : text
     }

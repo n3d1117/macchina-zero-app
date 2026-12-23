@@ -400,6 +400,7 @@ final class FormViewController: CanvasViewController {
             } catch {
                 guard let self, !Task.isCancelled else { return }
                 if case ClientError.refused(let notice) = error { screen.kind = .refused(notice) } else { screen.kind = .failed }
+                askRules(error)
             }
             self?.canvas.requestRender()
         }

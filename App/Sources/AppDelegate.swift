@@ -15,10 +15,6 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         window.makeKeyAndVisible()
         self.window = window
     }
-
-    func sceneDidBecomeActive(_ scene: UIScene) {
-        if let window { Keyboard.preload(in: window) }
-    }
 }
 
 final class Window: UIWindow {
@@ -65,6 +61,7 @@ final class Navigation: UINavigationController, UIGestureRecognizerDelegate, UIN
         super.viewDidLayoutSubviews()
         view.bringSubviewToFront(masthead.canvas)
         view.bringSubviewToFront(toast.canvas)
+        for case let scrim as Dialog.Scrim in view.subviews { view.bringSubviewToFront(scrim) }
         toast.layout(view.bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: view.safeAreaInsets.bottom, right: 0)))
         masthead.layout(width: view.bounds.width, inset: view.window?.safeAreaInsets.top ?? 0)
     }

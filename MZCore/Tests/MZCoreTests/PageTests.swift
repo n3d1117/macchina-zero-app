@@ -379,4 +379,22 @@ struct PostingTests {
         #expect(try MZParser.editForm(Array(reply.utf8)) == EditForm(id: 8, version: 0, isStory: false, title: "", url: nil, text: "**a**", paid: 0, isPinned: false))
         #expect(MZParser.notice(Array(#"<p class="notice" role="alert">Too late.</p>"#.utf8)) == "Too late.")
     }
+
+    @Test func updatedRules() throws {
+        let page = #"<main id="main"><section class="panel"><h1>Updated rules</h1><form method="post" action="/account/comments"><input type="hidden" name="csrf" value="c"><input name="next" value="/">"#
+            + #"<p>Accept <strong>all, you’ve</strong>.</p><p><a href="/privacy#comments">Read it</a></p><button name="accept" value="v2">Accept and continue</button></form><p>Or <a href="/activity">review</a>.</p><details><p>No</p></details></main>"#
+        let rules = RulesUpdate(title: "Updated rules", paragraphs: [
+            [.init(text: "Accept "), .init(text: "all, you’ve", isBold: true), .init(text: ".")],
+            [.init(text: "Read it", link: "/privacy#comments")],
+            [.init(text: "Or "), .init(text: "review", link: "/activity"), .init(text: ".")]
+        ], button: "Accept and continue", csrf: "c", version: "v2")
+        #expect(throws: ParseError.rules(rules)) { try MZParser.feed(Array(page.utf8)) }
+        #expect(throws: ParseError.rules(rules)) { try MZParser.profile(Array(page.utf8)) }
+        #expect(throws: ParseError.rules(rules)) { try MZParser.editForm(Array(page.utf8)) }
+        #expect(throws: ParseError.rules(rules)) {
+            var stream = ThreadStream()
+            _ = try stream.feed(Array(page.utf8))
+            try stream.finish()
+        }
+    }
 }

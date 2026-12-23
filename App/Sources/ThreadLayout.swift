@@ -10,7 +10,7 @@ nonisolated enum ThreadBatch: @unchecked Sendable {
     case comments([CommentLayout])
     case banner(Banner)
     case done
-    case failed
+    case failed(RulesUpdate?)
 }
 
 nonisolated struct LeadBody {

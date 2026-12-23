@@ -217,6 +217,10 @@ public struct MZClient: Sendable {
         _ = try await write("/story/subscribe", [("csrf", csrf), ("id", String(id)), ("action", follow ? "subscribe" : "unsubscribe"), ("next", "/item/\(id)")])
     }
 
+    public func accept(_ rules: RulesUpdate) async throws {
+        _ = try await write("/account/comments", [("csrf", rules.csrf), ("next", "/"), ("accept", rules.version)])
+    }
+
     private static func check(_ data: Data, _ response: URLResponse) throws {
         guard let status = (response as? HTTPURLResponse)?.statusCode, status != 200 else { return }
         if let notice = MZParser.notice(data) { throw ClientError.refused(notice) }

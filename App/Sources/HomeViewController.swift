@@ -100,7 +100,7 @@ final class HomeViewController: CanvasViewController {
 
     override func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         super.scrollViewWillBeginDragging(scrollView)
-        screen.retry()
+        if !screen.isEmpty { screen.retry() }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -159,6 +159,7 @@ final class HomeViewController: CanvasViewController {
             } catch {
                 guard !Task.isCancelled else { return }
                 screen.fail(clearing: true)
+                askRules(error)
             }
             search?.isBusy = false
             loading = nil
@@ -282,7 +283,9 @@ final class HomeViewController: CanvasViewController {
         }
     }
 
-    private func fetch(_ next: String) async throws -> (rows: [FeedRow], profile: ProfileHeader?, next: String?, banner: Banner?, band: HomeCommunities?) {
+    private typealias Fresh = (rows: [FeedRow], profile: ProfileHeader?, next: String?, banner: Banner?, band: HomeCommunities?)
+
+    private func fetch(_ next: String) async throws -> Fresh {
         let width = view.bounds.width, scale = traitCollection.displayScale, epoch = Session.shared.epoch, path = path
         let viewer: @Sendable (Data) -> Void = { html in
             if let viewer = try? MZParser.viewer(html) { Task { @MainActor in Session.shared.receive(viewer, from: epoch) } }
@@ -310,9 +313,11 @@ final class HomeViewController: CanvasViewController {
         isRefreshing = true
         defer { isRefreshing = false }
         let asked = path
-        guard let fresh = try? await fetch(asked) else {
+        let fresh: Fresh
+        do { fresh = try await fetch(asked) } catch {
             search?.isBusy = false
             if screen.isEmpty { screen.fail() }
+            askRules(error)
             return false
         }
         guard asked == path else { return true }
@@ -343,6 +348,7 @@ final class HomeViewController: CanvasViewController {
             } catch {
                 guard !Task.isCancelled else { return }
                 screen.fail()
+                askRules(error)
             }
             loading = nil
             canvas.requestRender()

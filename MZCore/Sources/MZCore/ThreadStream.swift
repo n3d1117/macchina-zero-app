@@ -23,7 +23,7 @@ public struct ThreadStream: ~Copyable {
     public func viewer() throws(ParseError) -> Viewer { try MZParser.viewer(buffer) }
 
     public func finish() throws(ParseError) {
-        if !finished { throw .missing("end of comments", offset: buffer.count) }
+        if !finished { throw MZParser.rules(buffer).map(ParseError.rules) ?? .missing("end of comments", offset: buffer.count) }
     }
 
     private mutating func advance(_ bytes: UnsafeBufferPointer<UInt8>) throws(ParseError) -> [Comment] {

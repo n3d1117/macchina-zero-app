@@ -63,7 +63,8 @@ final class HomeScreen: CanvasPage {
     private let selectedTab: Int?
     private let scrollView: UIScrollView
     private var message: String?
-    private var pagingFailed = false
+    private var pagingFailed = false { didSet { isRetrying = false } }
+    private var isRetrying = false
     private var inset: CGFloat = 0
     private var contentHeight: CGFloat
     private var profile: ProfileHeader?
@@ -196,7 +197,7 @@ final class HomeScreen: CanvasPage {
 
     /// What the site says when one of those lists is empty.
     private var emptyNote: (ink: Ink, height: CGFloat)? {
-        guard isTitled, message != nil, !pagingFailed else { return nil }
+        guard isTitled, message != nil, !pagingFailed, !isRetrying else { return nil }
         if let note, note.path == path, note.zoom == zoom { return (note.ink, note.height) }
         func link(_ text: String, _ show: String) -> Markdown.Span { Markdown.Span(text: text, link: URL(string: "/replies?show=" + show, relativeTo: MZClient.site)) }
         let spans: [Markdown.Span] = switch path {
@@ -254,6 +255,7 @@ final class HomeScreen: CanvasPage {
         if let section { incomingBand = section }
         if profile == nil, incomingProfile == nil { incomingProfile = header }
         incoming += page.filter { known.insert($0.key).inserted }
+        isRetrying = false
         self.next = next.flatMap { visited.insert($0).inserted ? $0 : nil }
         message = rows.isEmpty && incoming.isEmpty ? emptyMessage : nil
     }
@@ -271,6 +273,7 @@ final class HomeScreen: CanvasPage {
         if let header { incomingProfile = header }
         visited = []
         self.next = next.flatMap { visited.insert($0).inserted ? $0 : nil }
+        if pagingFailed || isRetrying { message = nil }
         pagingFailed = false
     }
 
@@ -414,7 +417,8 @@ final class HomeScreen: CanvasPage {
     func retry() {
         guard pagingFailed else { return }
         pagingFailed = false
-        message = nil
+        isRetrying = true
+        if rows.isEmpty { message = "Retrying…" }
         loadNext(next ?? path)
     }
 
@@ -726,7 +730,7 @@ final class HomeScreen: CanvasPage {
             pen.reactionTip(c, tip.n, reactionsTop: rowTop(i) + top + rows[i].row.commentTop + c.headingHeight + CommentLayout.gap + c.bodyHeight)
         }
         if next != nil, !rows.isEmpty {
-            let label = pagingFailed ? "Tap to retry" : "More →"
+            let label = pagingFailed ? "Tap to retry" : isRetrying ? "Retrying…" : "More →"
             pen.text(label, x: 25, middle: contentHeight - 25 + top, .mono, zoom.bar(13), pen.theme.active)
             pen.hit(pagingFailed ? "retry" : "more", CGRect(x: 0, y: bottom + top, width: width, height: Self.pagerHeight),
                     label: pagingFailed ? "Retry loading more" : "Load more", radius: 0)

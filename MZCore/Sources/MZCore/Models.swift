@@ -275,4 +275,20 @@ public enum Viewer: Sendable, Hashable {
 
 public enum ParseError: Error, Hashable, Sendable {
     case missing(String, offset: Int)
+    /// The site shows this in place of every page until the member accepts it.
+    case rules(RulesUpdate)
+}
+
+public struct RulesUpdate: Hashable, Sendable {
+    public struct Run: Hashable, Sendable {
+        public var text: String
+        public var isBold = false
+        public var link: String?
+    }
+
+    public var title: String
+    public var paragraphs: [[Run]]
+    public var button: String
+    let csrf: String
+    let version: String
 }

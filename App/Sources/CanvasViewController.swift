@@ -394,19 +394,24 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
             page.buildScene(ctx: ctx, viewportPt: viewportPt, safeArea: safeArea, scale: scale, isLightMode: isLightMode, activeTouchPt: activeTouchPt, pressedID: pressedID)
             return refresher.draw(ctx, width: viewportPt.width, top: safeArea.top, pull: -scrollView.contentOffset.y, scale: scale)
         }
-        let width = viewportPt.width, screen = CGRect(origin: .zero, size: viewportPt), slide = slide
+        let width = viewportPt.width, screen = CGRect(origin: .zero, size: viewportPt), slide = slide, offset = scrollView.contentOffset.y
+        let away = slide.pages.first { $0.index == tabIndex }.map { min(1, abs($0.offset)) } ?? 1
+        let pull = max(0, -offset) * (1 - away)
         for (i, offset) in slide.pages {
             guard let shown = shown(i), let other = shown.page else { continue }
             let shift = offset * width
             let band = CGRect(x: shift, y: 0, width: width, height: viewportPt.height).intersection(screen)
             guard !band.isEmpty else { continue }
             ctx.page(band, shift: shift, hits: shown === self)
-            other.draw(ctx, viewportPt, top: safeArea.top - shown.scrollView.contentOffset.y, isLightMode: isLightMode, pressedID: shown === self ? pressedID : nil)
-            shown.refresher.draw(ctx, width: width, top: safeArea.top, pull: -shown.scrollView.contentOffset.y, scale: scale)
+            other.draw(ctx, viewportPt, top: safeArea.top + pull - max(0, shown.scrollView.contentOffset.y), isLightMode: isLightMode, pressedID: shown === self ? pressedID : nil)
+            if shown === self {
+                refresher.draw(ctx, width: width, top: safeArea.top, pull: pull, scale: scale)
+            } else if pull > 0 {
+                ctx.addRect(CGRect(x: 0, y: 0, width: width, height: safeArea.top + pull), fill: Theme.night)
+            }
         }
         ctx.page(nil, shift: 0)
-        let offset = scrollView.contentOffset.y
-        page.chrome(ctx, viewportPt, top: safeArea.top - offset, isLightMode: isLightMode, pressedID: pressedID, tab: slide.tab)
+        page.chrome(ctx, viewportPt, top: safeArea.top + pull - max(0, offset), isLightMode: isLightMode, pressedID: pressedID, tab: slide.tab)
         let past = Float(min(1, max(0, (offset - page.chromeHeight) / 30)))
         Masthead.edge(ctx, safeArea: safeArea, offset: offset, tint: Theme.night + (ctx.clearColor - Theme.night) * past)
     }
@@ -645,6 +650,35 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     var toast: Toast? { (navigationController as? Navigation)?.toast ?? (navigationController as? Sheet)?.toast }
 
     /// Says why the site turned something down, or that it could not be reached.
+    private static weak var rulesDialog: Dialog?
+    private static var acceptedRules: RulesUpdate?
+    private var unansweredRules: RulesUpdate?
+
+    /// Shows the rules the site wants accepted, if they are why a page did not load.
+    func askRules(_ error: any Error) {
+        guard case ParseError.rules(let rules) = error, rules != Self.acceptedRules else { return }
+        unansweredRules = rules
+        askRules()
+    }
+
+    private func askRules() {
+        guard let rules = unansweredRules, Self.rulesDialog == nil, view.window != nil, let navigationController, navigationController.topViewController === self else { return }
+        let paragraphs = rules.paragraphs.map { $0.map { Markdown.Span(text: $0.text, style: $0.isBold ? .bold : [], link: $0.link.flatMap { URL(string: $0, relativeTo: MZClient.site)?.absoluteURL }) } }
+        Self.rulesDialog = Dialog.show(in: navigationController.view, title: rules.title, paragraphs: paragraphs, actions: [Dialog.Action(title: "Not now") { [weak self] in self?.unansweredRules = nil }, Dialog.Action(title: rules.button) { [weak self] in
+            self?.unansweredRules = nil
+            Task {
+                do {
+                    try await MZClient().accept(rules)
+                    Self.acceptedRules = rules
+                    NotificationCenter.default.post(name: Session.viewerChanged, object: nil)
+                } catch { self?.fail(error) }
+            }
+        }], open: { [weak self] url in
+            self?.open(url)
+            return Route(url) == nil
+        })
+    }
+
     func fail(_ error: any Error, unsure: String = "Connection interrupted. Please try again.") {
         Haptics.fail(view)
         switch error {
@@ -858,6 +892,8 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     override func viewDidAppear(_ animated: Bool) {
         super.viewDidAppear(animated)
+        if unansweredRules == Self.acceptedRules { unansweredRules = nil }
+        askRules()
         acknowledge()
     }
 

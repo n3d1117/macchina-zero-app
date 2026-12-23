@@ -10,8 +10,8 @@ final class Dialog: NSObject, ZeroKitIOSPageController {
         var run: () -> Void = {}
     }
 
-    private final class Scrim: UIView {
-        var owner: Dialog?
+    final class Scrim: UIView {
+        fileprivate var owner: Dialog?
         override func accessibilityPerformEscape() -> Bool {
             owner?.close(nil)
             return true
@@ -28,18 +28,21 @@ final class Dialog: NSObject, ZeroKitIOSPageController {
     }
     private let actions: [Action]
     private let label: String
+    /// Tells whether the dialog stays up behind what the link opened.
+    private var open: (URL) -> Bool = { _ in false }
     private var ink = Ink()
     private var buttons: [CGRect] = []
     private let zoom: Zoom
 
     /// The first action cancels, like the site's autofocused Cancel.
-    @discardableResult static func show(in view: UIView, title: String, paragraphs: [[Markdown.Span]], actions: [Action]) -> Dialog {
-        let room = view.bounds.inset(by: view.safeAreaInsets).height - 32
+    @discardableResult static func show(in view: UIView, title: String, paragraphs: [[Markdown.Span]], actions: [Action], open: @escaping (URL) -> Bool = { _ in false }) -> Dialog {
+        let room = view.bounds.inset(by: (view.window ?? view).safeAreaInsets).height - 32
         let smaller = Self.sizes.filter { $0 <= view.traitCollection.preferredContentSizeCategory }.reversed()
         var dialog = Dialog(title: title, paragraphs: paragraphs, actions: actions, zoom: Zoom(view.traitCollection), width: view.bounds.width)
         for size in smaller where dialog.canvas.frame.height > room {
             dialog = Dialog(title: title, paragraphs: paragraphs, actions: actions, zoom: Zoom(UITraitCollection(preferredContentSizeCategory: size)), width: view.bounds.width)
         }
+        dialog.open = open
         dialog.present(in: view)
         return dialog
     }
@@ -119,12 +122,17 @@ final class Dialog: NSObject, ZeroKitIOSPageController {
         pen.fill(panel.insetBy(dx: 1, dy: 1), theme.paper)
         pen.ink(ink, dy: 0)
         pen.hit("dialog", panel, role: .staticText, label: label, isInteractive: false)
+        for link in ink.links { pen.hit("link.\(link.id)", link.rect, role: .link, label: link.label, z: 1, radius: 4) }
         for (n, rect) in buttons.enumerated() { Self.control(actions, n).draw(pen, rect, zoom) }
     }
 
     private static func control(_ actions: [Action], _ n: Int) -> Control { Control(id: "action.\(n)", title: actions[n].title, price: actions[n].price, isQuiet: n == 0 && actions.count > 1) }
 
     func handleTap(id: String, pointPt: CGPoint) {
+        if let link = ink.links.first(where: { "link.\($0.id)" == id }) {
+            if !open(link.url) { close(Action(title: link.label)) }
+            return
+        }
         guard id.hasPrefix("action."), let n = Int(id.dropFirst(7)), n < actions.count else { return }
         close(actions[n])
     }

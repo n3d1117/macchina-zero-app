@@ -265,6 +265,7 @@ final class ThreadViewController: CanvasViewController {
             for await batch in stream {
                 guard let self, let screen, !Task.isCancelled else { return }
                 screen.receive(batch)
+                if case .failed(let rules?) = batch { askRules(ParseError.rules(rules)) }
                 if !screen.fits(batch) { refit() }
                 canvas.requestRender()
             }
@@ -278,6 +279,7 @@ final class ThreadViewController: CanvasViewController {
         Task.detached { await Self.produce(target: target, id: id, newest: newest, width: width, scale: scale, zoom: zoom, now: now, epoch: epoch, into: continuation) }
         var batches: [ThreadBatch] = []
         for await batch in stream { batches.append(batch) }
+        if case .failed(let rules?) = batches.last { askRules(ParseError.rules(rules)) }
         guard case .done = batches.last, let screen else { return false }
         producer?.cancel()
         consumer?.cancel()
@@ -289,6 +291,10 @@ final class ThreadViewController: CanvasViewController {
         acknowledge()
         canvas.requestRender()
         return true
+    }
+
+    private nonisolated static func rules(_ error: any Error) -> RulesUpdate? {
+        if case ParseError.rules(let rules) = error { rules } else { nil }
     }
 
     private nonisolated static func produce(target: Int?, id: Int, newest: Bool, width: CGFloat, scale: CGFloat, zoom: Zoom, now: Int, epoch: Int, into continuation: AsyncStream<ThreadBatch>.Continuation) async {
@@ -311,7 +317,7 @@ final class ThreadViewController: CanvasViewController {
             }
             continuation.yield(.done)
         } catch {
-            if !Task.isCancelled { continuation.yield(.failed) }
+            if !Task.isCancelled { continuation.yield(.failed(Self.rules(error))) }
         }
         continuation.finish()
     }

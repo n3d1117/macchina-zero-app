@@ -59,6 +59,7 @@ final class ThreadScreen: CanvasPage {
     private var incomingBody: LeadBody?
     private var count: Int
     private var state = State.loading
+    private var isRetrying = false
 
     private enum State { case loading, done, failed }
 
@@ -135,8 +136,8 @@ final class ThreadScreen: CanvasPage {
                 community = (fresh.info.name, Wordmark.runs(fresh.info.name))
                 needsLayout = true
             }
-        case .done: state = .done
-        case .failed: state = .failed
+        case .done: (state, isRetrying) = (.done, false)
+        case .failed: (state, isRetrying) = (.failed, false)
         }
     }
 
@@ -226,6 +227,7 @@ final class ThreadScreen: CanvasPage {
     private var message: String? {
         switch state {
         case .failed: "Could not load the comments. Tap to try again."
+        case .loading where isRetrying && rows.isEmpty && incoming.isEmpty: "Retrying…"
         case .done where rows.isEmpty && incoming.isEmpty: "No comments yet."
         default: nil
         }
@@ -911,7 +913,9 @@ final class ThreadScreen: CanvasPage {
             let id = rows[i].id
             vote(id, .react(kind)) { [weak self] in if self?.picking == id { self?.picking = nil } }
         case "picker": break
-        case "retry": reload()
+        case "retry":
+            reload()
+            isRetrying = true
         case "login": logIn()
         case "account": showAccount()
         case "sort": if (parts.last == "1") != newest { sort(!newest, nil) }
