@@ -12,13 +12,16 @@ It's mostly a toy project: I wanted an excuse to try out [ZeroKit](https://githu
 
 Compared to the website, the app adds:
 
-- Smooth endless scrolling instead of pages
+- Smooth endless scrolling instead of pages, in the Home chat's history too
+- Pull to refresh, with the header's pixel-art computer waking up, typing while it loads and beaming when it's done
 - Tap anywhere on a comment to collapse it
 - Long-press a post, comment, chat message or link for quick actions like copy, share or open
 - Swipe back from anywhere on the screen
 - Search opens in place, over whatever you're reading, with the site's `site:` and `author:` filters
 - Swipe left or right to switch tabs, in the home feeds, communities and profiles
 - Tap the logo to jump back to the home page
+- Wide code blocks in posts and comments scroll sideways instead of wrapping
+- Haptics when you vote, react or refresh
 - Links to posts, comments, profiles and communities open right in the app
 - Dynamic Type and VoiceOver support
 - Automatic light/dark theme
