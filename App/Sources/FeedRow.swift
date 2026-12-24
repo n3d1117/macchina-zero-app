@@ -8,6 +8,7 @@ nonisolated enum Site {
     static func comment(_ id: Int, story: Int) -> URL { URL(string: "#c\(id)", relativeTo: item(story))!.absoluteURL }
     static func profile(_ name: String) -> URL { MZClient.site.appending(path: "u/\(name)") }
     static func community(_ name: String) -> URL { name.isEmpty ? MZClient.site : MZClient.site.appending(path: "s/\(name)") }
+    static func privacy(_ section: String) -> URL { URL(string: "/privacy#" + section, relativeTo: MZClient.site)!.absoluteURL }
     static func scope(_ name: String) -> String { name.isEmpty ? "Home" : "/" + name }
 }
 

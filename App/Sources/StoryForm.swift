@@ -69,7 +69,9 @@ final class StoryForm {
     }
     private(set) var length: Int
     var isBusy = false
+    let lock = PostLock()
     var changed: () -> Void = {}
+    var ticked: () -> Void = {}
 
     init(community: String, editing: EditForm? = nil, duplicate: Duplicate? = nil) {
         (self.community, self.editing, self.duplicate) = (community, editing, duplicate)
@@ -78,6 +80,8 @@ final class StoryForm {
         (title, url, text) = (editing?.title ?? duplicate?.title ?? "", editing?.url ?? duplicate?.url ?? "", editing?.text ?? duplicate?.text ?? "")
         if let held = Self.held[key], held.version == editing?.version { (title, url, text) = (held.title, held.url, held.text) }
         length = Self.length(text)
+        lock.changed = { [weak self] in self?.changed() }
+        lock.ticked = { [weak self] in self?.ticked() }
         NotificationCenter.default.addObserver(self, selector: #selector(resigned), name: UIApplication.willResignActiveNotification, object: nil)
     }
 

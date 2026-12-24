@@ -150,6 +150,8 @@ final class WriterScreen: CanvasPage {
             page.notice(error)
             page.flow.y += 10
         }
+        wait = form.lock.isOn ? (form.lock.room(page.width, zoom(14)), page.flow.y) : nil
+        if let wait { page.flow.y += wait.room.height + 10 }
         let start = page.flow.y
         page.flow.y += 11
         let line = zoom(21), size = zoom.bar(13), options = "Draft options ▾", wide = Fonts.width(options, .regular, size), small = zoom.bar(12)
@@ -164,11 +166,11 @@ final class WriterScreen: CanvasPage {
         page.flow.y += line + 10
         var controls: [Control] = []
         if form.editing != nil {
-            controls.append(Control(id: "writer.post", title: "Save changes", price: quote.charge > 0 ? quote.charge : nil, isExtension: quote.charge > 0, isEnabled: quote.canPost && !isBusy))
+            controls.append(Control(id: "writer.post", title: "Save changes", price: quote.charge > 0 ? quote.charge : nil, isExtension: quote.charge > 0, isEnabled: quote.canPost && canPost))
         } else {
             if quote.findsLink { controls.append(Control(id: "writer.find", title: "Find discussion", isEnabled: !isBusy)) }
-            if quote.showsPost { controls.append(Control(id: "writer.post", title: "Post", price: quote.charge, isEnabled: quote.canPost && !isBusy)) }
-            controls.append(Control(id: "writer.anonymous", title: "Post anonymously", price: 12, isSecondary: true, isEnabled: quote.canPostAnonymously && !isBusy))
+            if quote.showsPost { controls.append(Control(id: "writer.post", title: "Post", price: quote.charge, isEnabled: quote.canPost && canPost)) }
+            controls.append(Control(id: "writer.anonymous", title: "Post anonymously", price: 12, isSecondary: true, isEnabled: quote.canPostAnonymously && canPost))
         }
         let tall = max(44, zoom(14) * 1.35 + 21), widths = controls.map { $0.width(zoom) }, spare = page.width - 2 - widths.reduce(0, +) - 10 * CGFloat(widths.count - 1)
         x = 14
@@ -182,7 +184,9 @@ final class WriterScreen: CanvasPage {
         return page
     }
 
+    private var canPost: Bool { !isBusy && !form.lock.isOn }
     private var check: CGPoint?
+    private var wait: (room: PostLock.Room, y: CGFloat)?
     private var tint = CGRect.zero
 
     private func layoutHeading(_ width: CGFloat) -> FormLayout {
@@ -285,6 +289,7 @@ final class WriterScreen: CanvasPage {
         pen.fill(CGRect(x: 0, y: low + tint.minY, width: width, height: 1), theme.border)
         if mode != .write { pen.hit("cover.bottom", CGRect(x: 0, y: low, width: width, height: viewportPt.height - low), z: 2, highlights: false) }
         bottom.draw(pen, y: low)
+        if let wait { form.lock.draw(pen, "writer.wait", x: 14, y: low + wait.y, width: width - 28, wait.room) }
         if let check {
             pen.text("✓", x: check.x, middle: check.y + low, .bold, zoom.bar(12), isLightMode ? Color(0x178062) : Color(0x81d6b7))
         }
@@ -330,6 +335,7 @@ final class WriterViewController: CanvasViewController {
             self?.screen.isStale = true
             self?.canvas.requestRender()
         }
+        form.ticked = { [weak self] in self?.canvas.requestRender() }
         start()
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: WriterViewController, _) in
             self.screen.zoom = Zoom(self.traitCollection)
@@ -452,6 +458,7 @@ final class WriterViewController: CanvasViewController {
     }
 
     private func publish(_ action: StoryForm.Action) {
+        guard action == .find || !form.lock.isOn else { return Haptics.fail(view) }
         if let problem = form.problem(finding: action == .find) {
             Haptics.fail(view)
             if screen.mode != .write { show(.write) }
@@ -467,6 +474,7 @@ final class WriterViewController: CanvasViewController {
         view.endEditing(true)
         let send = { [weak self] in
             guard let self else { return }
+            screen.error = nil
             self.send(form, action, busy: { [weak self] in self?.setBusy($0) }, failed: { [weak self] in
                 self?.screen.error = $0
                 self?.canvas.requestRender()

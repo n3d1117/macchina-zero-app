@@ -22,6 +22,8 @@ final class ThreadScreen: CanvasPage {
     var post: (Composer, Bool) -> Void = { _, _ in }
     var edit: (Post) -> Void = { _ in }
     var delete: (Post) -> Void = { _ in }
+    var anonymize: (Post) -> Void = { _ in }
+    var report: (Post, Int) -> Void = { _, _ in }
     var separate: (Duplicate) -> Void = { _ in }
     var follow: (Bool) -> Void = { _ in }
     /// The linked comment changed, so the badge on the member's own moves.
@@ -115,7 +117,7 @@ final class ThreadScreen: CanvasPage {
             lead = StoryRow(story, width: width, scale: scale, zoom: zoom, now: Int(Date().timeIntervalSince1970), lead: true)
             count = story.commentCount
         }
-        if let name = lead.avatar, let portrait = lead.portrait, Sprites.avatars[name] == nil { Sprites.avatars[name] = portrait.source }
+        Sprites.keep(lead.avatar, lead.portrait)
     }
 
     func receive(_ batch: ThreadBatch) {
@@ -200,6 +202,7 @@ final class ThreadScreen: CanvasPage {
         let fresh = Dictionary(comments.map { ($0.id, $0) }, uniquingKeysWith: { $1 })
         for i in rows.indices {
             guard var row = fresh[rows[i].id] else { continue }
+            Sprites.keep(row.avatar, row.portrait)
             row.portrait = nil
             rows[i] = row
         }
@@ -462,7 +465,7 @@ final class ThreadScreen: CanvasPage {
             }
             if let name = row.avatar {
                 if let portrait = row.portrait {
-                    if Sprites.avatars[name] == nil { Sprites.avatars[name] = portrait.source }
+                    Sprites.keep(name, portrait)
                     Sprites.ready = (name, portrait.image)
                 }
                 _ = atlas.symbolEntry(name: name, pointSize: row.zoom.icon(30), scale: scale, keepsColor: true)
@@ -656,8 +659,7 @@ final class ThreadScreen: CanvasPage {
             links["tag.lead"] = Site.community(community)
             pen.hit("tag.lead", tag.offsetBy(dx: 0, dy: y), role: .link, label: "/" + community, z: 1)
         }
-        if let edit = row.edit { pen.hit("edit.lead", edit.offsetBy(dx: 0, dy: y), label: "Edit story", z: 1, radius: 4) }
-        if let delete = row.delete { pen.hit("delete.lead", delete.offsetBy(dx: 0, dy: y), label: "Delete", z: 1, radius: 4) }
+        pen.changes("lead", edit: row.edit, anonymize: row.anonymize, delete: row.delete, report: row.report, isStory: true, canReport: row.story.report != .sent, dy: y)
         let titles = row.texts.filter { $0.role == .semibold }
         if let url = row.story.url.flatMap(URL.init(string:)), let last = titles.last {
             let rect = CGRect(x: left, y: y + 10, width: width - left - (zoom.isStacked ? 14 : zoom.icon(80)), height: last.baseline + zoom(8) - 10)
@@ -679,7 +681,7 @@ final class ThreadScreen: CanvasPage {
         pen.hit("post", CGRect(x: 0, y: y, width: width, height: bar - y), z: -1, isInteractive: false)
         pen.fill(CGRect(x: 0, y: bar, width: width, height: zoom.bar(87)), theme.tint)
         pen.fill(CGRect(x: 0, y: bar + zoom.bar(87), width: width, height: 1), theme.line)
-        pen.text("\(count) \(count == 1 ? "comment" : "comments")", x: 14, middle: bar + zoom.bar(28), .bold, zoom.bar(22), theme.ink)
+        let heading = "\(count) \(count == 1 ? "comment" : "comments")"
         var x: CGFloat = 14, labels: [(title: String, x: CGFloat, middle: CGFloat)] = [], lines: [CGRect] = []
         let size = zoom.bar(13)
         for (n, title) in ["Thread", "Newest"].enumerated() {
@@ -692,12 +694,23 @@ final class ThreadScreen: CanvasPage {
         }
         pen.tabs(labels, .bold, size, current: newest ? 1 : 0, selected: tab)
         if let line = Pen.slide(lines, to: tab) { pen.fill(line, theme.ink) }
-        if let isSubscribed, !isGuest {
-            let label = isSubscribed ? "Unsubscribe" : "Subscribe", w = atlas.measureWidth(text: label, role: .semibold, sizePt: size)
-            pen.text(label, x: width - 14 - w, middle: bar + zoom.bar(28), .semibold, size, theme.active, opacity: isFollowing ? 0.65 : 1)
-            pen.hit("follow", CGRect(x: width - 24 - w, y: bar + zoom.bar(8), width: w + 20, height: zoom.bar(38)), label: label,
-                    value: isSubscribed ? "Stop receiving replies to this post" : "Receive new top-level comments in your inbox", z: 1, radius: 4)
+        let follow = isGuest ? nil : isSubscribed.map { $0 ? "Unsubscribe" : "Subscribe" }, w = follow.map { atlas.measureWidth(text: $0, role: .semibold, sizePt: size) }
+        let feed = zoom.icon(16) + 5 + atlas.measureWidth(text: "RSS", role: .monoMedium, sizePt: size), edge = width - 14
+        let wide = atlas.measureWidth(text: heading, role: .bold, sizePt: zoom.bar(22)), room = edge - 28 - (w.map { $0 + 14 } ?? 0)
+        // Large text leaves no room for the feed beside the count.
+        let fits = wide + feed <= room, middle = bar + zoom.bar(fits ? 28 : 61)
+        pen.text(heading, x: 14, middle: bar + zoom.bar(28), .bold, zoom.bar(22) * min(1, room / wide), theme.ink)
+        if let label = follow, let w {
+            let x = edge - w - (fits ? feed + 14 : 0)
+            pen.text(label, x: x, middle: bar + zoom.bar(28), .semibold, size, theme.active, opacity: isFollowing ? 0.65 : 1)
+            pen.hit("follow", CGRect(x: x - 7, y: bar + zoom.bar(8), width: w + 14, height: zoom.bar(38)), label: label,
+                    value: isSubscribed == true ? "Stop receiving replies to this post" : "Receive new top-level comments in your inbox", z: 1, radius: 4)
         }
+        let start = edge - feed
+        pen.image("rss", zoom.icon(16), at: CGPoint(x: start + zoom.icon(8), y: middle))
+        pen.text("RSS", x: start + zoom.icon(16) + 5, middle: middle, .monoMedium, size, theme.active)
+        links["rss"] = Site.item(lead.story.id).appending(path: "rss")
+        pen.hit("rss", CGRect(x: start - 7, y: middle - zoom.bar(19), width: feed + 14, height: zoom.bar(38)), role: .link, label: "RSS", z: 1, radius: 4)
         drawForm(pen, width, bar + zoom.bar(87) + 1)
     }
 
@@ -765,8 +778,7 @@ final class ThreadScreen: CanvasPage {
             if let parent = row.parent {
                 pen.hit("parent.\(i)", parent.rect.offsetBy(dx: 0, dy: top), role: .link, label: "Go to parent comment", z: 1)
             }
-            if let edit = row.edit { pen.hit("edit.\(i)", edit.offsetBy(dx: 0, dy: top), label: "Edit", z: 1, radius: 4) }
-            if let delete = row.delete { pen.hit("delete.\(i)", delete.offsetBy(dx: 0, dy: top), label: "Delete", z: 1, radius: 4) }
+            pen.changes(String(i), edit: row.edit, anonymize: row.anonymize, delete: row.delete, isStory: false, dy: top)
             if let author = row.author, let name = row.comment.author?.name {
                 links["author.\(i)"] = Site.profile(name)
                 pen.hit("author.\(i)", author.offsetBy(dx: 0, dy: top), role: .link, label: name, z: 1)
@@ -792,17 +804,13 @@ final class ThreadScreen: CanvasPage {
 
     private func save(_ id: String, _ isSaved: Bool) -> Menu.Item { .tap("save." + id, title: isSaved ? "Remove Bookmark" : "Save", symbol: isSaved ? "bookmark.slash" : "bookmark") }
 
-    private func changes(_ id: String, _ canEdit: Bool, _ canDelete: Bool) -> [Menu.Item] {
-        (canEdit ? [.tap("edit." + id, title: "Edit", symbol: "pencil")] : []) + (canDelete ? [.tap("delete." + id, title: "Delete", symbol: "trash")] : [])
-    }
-
     func menu(for id: String) -> Menu? {
         if ["post", "story", "body.lead"].contains(id) {
             let link = CanvasViewController.item(lead.story.id)
             var items: [Menu.Item] = links["story"] == nil ? [] : [.tap("story", title: "Open Link", symbol: "safari")]
             if let body, body.height > 0 { items.append(.copyText(body.ink.plain.trimmingCharacters(in: .newlines))) }
             items.append(save("lead", lead.story.isSaved))
-            items += changes("lead", lead.story.canEdit, lead.story.canDelete)
+            items += Menu.changes("lead", lead.story.canEdit, lead.story.canAnonymize, lead.story.canDelete, lead.story.report)
             return Menu(items: items + [.copyLink(link), .share(link)], regions: ["post"])
         }
         if let url = links[id] { return Menu(items: [.opener(id, url), .copyLink(url), .share(url)]) }
@@ -814,7 +822,7 @@ final class ThreadScreen: CanvasPage {
         if rows[i].live {
             if rows[i].comment.canReply { items.append(.tap("reply.\(i)", title: "Reply", symbol: "arrowshape.turn.up.left")) }
             items.append(save(String(i), rows[i].comment.isSaved))
-            items += changes(String(i), rows[i].comment.canEdit, rows[i].comment.canDelete)
+            items += Menu.changes(String(i), rows[i].comment.canEdit, rows[i].comment.canAnonymize, rows[i].comment.canDelete, rows[i].comment.report)
         }
         let link = Site.comment(rows[i].id, story: lead.story.id)
         items += [.copyLink(link), .share(link)]
@@ -856,6 +864,7 @@ final class ThreadScreen: CanvasPage {
             case "anonymous": return post(form, true)
             case "help": return form.toggleHelp()
             case "cancel": return closeReply()
+            case "policy": return perform(.open(Site.privacy("comments")))
             case "area":
                 typing?.field.resignFirstResponder()
                 return
@@ -891,14 +900,21 @@ final class ThreadScreen: CanvasPage {
         case "reply":
             guard let i = parts.last.flatMap({ Int($0) }), i < rows.count else { return }
             isGuest ? logIn() : openReply(to: rows[i].id)
-        case "edit", "delete":
+        case "edit", "delete", "anonymize", "report":
             let story = lead.story
+            var reported = story.report
             var post = Post(id: story.id, story: story.id, title: story.title, community: story.community ?? "")
             if parts.last != "lead" {
                 guard let i = parts.last.flatMap({ Int($0) }), i < rows.count else { return }
                 post = Post(id: rows[i].id, story: story.id)
+                reported = rows[i].comment.report
             }
-            parts.first == "edit" ? edit(post) : delete(post)
+            switch parts[0] {
+            case "edit": edit(post)
+            case "delete": delete(post)
+            case "anonymize": anonymize(post)
+            default: if case .open(let version) = reported { report(post, version) }
+            }
         case "notice":
             guard let duplicate else { return }
             parts.last == "separate" ? separate(duplicate) : scrollView.setContentOffset(CGPoint(x: 0, y: min(barTop + push, max(0, scrollView.contentSize.height - scrollView.bounds.height))), animated: true)
@@ -944,9 +960,7 @@ final class ThreadScreen: CanvasPage {
     func revised(_ id: Int, _ result: VoteResult) -> (story: Story?, comment: Comment?, names: [Int: String]) {
         if id == lead.story.id {
             var story = lead.story
-            story.score = result.score
-            story.ballot = result.ballot
-            story.isSaved = result.isSaved ?? story.isSaved
+            story.apply(result)
             return (story, nil, [:])
         }
         guard var comment = (rows.first { $0.id == id } ?? incoming.first { $0.id == id })?.comment else { return (nil, nil, [:]) }
@@ -957,6 +971,8 @@ final class ThreadScreen: CanvasPage {
 
     func replace(lead row: StoryRow) {
         guard row.id == lead.id, row.zoom == zoom else { return }
+        Sprites.keep(row.avatar, row.portrait)
+        if row.height != lead.height { needsLayout = true }
         lead = row
     }
 

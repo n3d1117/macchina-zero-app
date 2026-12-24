@@ -72,6 +72,8 @@ final class HomeViewController: CanvasViewController {
         screen.host = { [weak self] in self?.host($0) }
         screen.edit = { [weak self] in self?.edit($0) }
         screen.delete = { [weak self] in self?.delete($0) }
+        screen.anonymize = { [weak self] in self?.anonymize($0) }
+        screen.report = { [weak self] in self?.report($0, version: $1) }
         screen.post = { [weak self] composer, anonymous in
             self?.post(composer, anonymous: anonymous) { id in
                 self?.screen.closeReply()

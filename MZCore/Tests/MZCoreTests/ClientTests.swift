@@ -27,6 +27,27 @@ private final class LogoutPage: URLProtocol, @unchecked Sendable {
     override func stopLoading() {}
 }
 
+private final class PostPage: URLProtocol, @unchecked Sendable {
+    static let answer = Mutex<(status: Int, headers: [String: String], body: String)>((201, [:], ""))
+    static let sent = Mutex<(fragment: String?, url: String, body: String)>((nil, "", ""))
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() {
+        var body = Data(), buffer = [UInt8](repeating: 0, count: 4096)
+        if let stream = request.httpBodyStream {
+            stream.open()
+            while case let n = stream.read(&buffer, maxLength: buffer.count), n > 0 { body.append(contentsOf: buffer[..<n]) }
+            stream.close()
+        }
+        Self.sent.withLock { $0 = (request.value(forHTTPHeaderField: "X-Fragment"), request.url!.absoluteString, String(decoding: body, as: UTF8.self)) }
+        let answer = Self.answer.withLock { $0 }
+        client?.urlProtocol(self, didReceive: HTTPURLResponse(url: request.url!, statusCode: answer.status, httpVersion: nil, headerFields: answer.headers)!, cacheStoragePolicy: .notAllowed)
+        client?.urlProtocol(self, didLoad: Data(answer.body.utf8))
+        client?.urlProtocolDidFinishLoading(self)
+    }
+    override func stopLoading() {}
+}
+
 @Suite(.serialized, .timeLimit(.minutes(1)))
 struct ClientTests {
     private let client: MZClient = {
@@ -62,6 +83,34 @@ struct ClientTests {
         let headers = LogoutPage.headers.withLock { $0 }
         #expect(headers["Cookie"] == "__Host-mz-session=s")
         #expect(headers["Origin"] == "https://macchinazero.com")
+    }
+
+    private func posting(_ status: Int, _ headers: [String: String], _ body: String = "") -> MZClient {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [PostPage.self]
+        PostPage.answer.withLock { $0 = (status, headers, body) }
+        return MZClient(configuration: configuration, cookies: nil)
+    }
+
+    private func post(_ status: Int, _ headers: [String: String], _ body: String = "") async throws -> Int {
+        try await posting(status, headers, body).comment("ciao", root: 7, parent: 8, anonymous: false, csrf: "c")
+    }
+
+    @Test func commentsFollowTheSitesScript() async throws {
+        #expect(try await post(201, ["Location": "/item/7/titolo#c12"]) == 12)
+        let sent = PostPage.sent.withLock { $0 }
+        #expect(sent.fragment == "comment")
+        #expect(sent.body.contains("comment_policy=1") && sent.body.contains("byline=named"))
+        await #expect(throws: ClientError.wait(29)) { try await post(429, ["Retry-After": "29", "Content-Type": "text/plain"], "Wait.") }
+        await #expect(throws: ClientError.refused("Too long.")) { try await post(400, ["Content-Type": "text/plain; charset=utf-8"], "Too long.\n") }
+        await #expect(throws: ClientError.status(503)) { try await post(503, [:]) }
+    }
+
+    @Test(arguments: [("", "/submit"), ("ai", "/submit?sub=ai")]) func storiesNameTheirCommunityInTheAddress(community: String, path: String) async throws {
+        let draft = MZClient.Submission(community: community, title: "Ciao", url: "", text: "")
+        #expect(try await posting(201, ["Location": "/item/7/ciao"]).submit(draft, .post(price: 4, anonymous: false), csrf: "c") == .story(7))
+        let sent = PostPage.sent.withLock { $0 }
+        #expect(sent.url.hasSuffix(path) && !sent.body.contains("sub="))
     }
 
     @Test func callersConfigurationIsUntouched() {

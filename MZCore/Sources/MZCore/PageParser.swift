@@ -488,6 +488,8 @@ struct PageParser {
         }
         story.canEdit = s.find("href=\"/edit?id=", from: meta, to: links) != nil
         story.canDelete = s.find("href=\"/delete?id=", from: meta, to: links) != nil
+        story.canAnonymize = s.find("href=\"/anonymize?id=", from: meta, to: links) != nil
+        story.report = report(from: meta, to: links)
         story.isSaved = s.find("class=\"bookmark marked\"", from: links, to: end) != nil
         return story
     }
@@ -520,6 +522,7 @@ struct PageParser {
         guard let body = a.find("<div class=\"body", from: a.pos) else { throw .missing("body", offset: a.pos) }
         let edited = a.find("<span>edited</span>", from: a.pos, to: body) != nil
         let canEdit = a.find("href=\"/edit?id=", from: a.pos, to: body) != nil, canDelete = a.find("href=\"/delete?id=", from: a.pos, to: body) != nil
+        let canAnonymize = a.find("href=\"/anonymize?id=", from: a.pos, to: body) != nil
         a.pos = body
         let unread = a.index(of: 0x3e, from: body).map { a.find("data-unread", from: body, to: $0) != nil } ?? false
         try a.require(">")
@@ -538,7 +541,8 @@ struct PageParser {
         }
         comment.markdown = writer.convert(text)
         (comment.reactions, comment.mine, comment.canReact) = try reactions(&a)
-        (comment.canEdit, comment.canDelete, comment.isUnread) = (canEdit, canDelete, unread)
+        (comment.canEdit, comment.canDelete, comment.canAnonymize, comment.isUnread) = (canEdit, canDelete, canAnonymize, unread)
+        comment.report = report(from: a.pos, to: a.end)
         comment.isOwn = s.find("data-own", from: start, to: row) != nil
         comment.isSaved = a.find("class=\"bookmark marked\"", from: a.pos) != nil
         comment.canReply = a.find("<details class=\"composer\"", from: a.pos) != nil
@@ -593,6 +597,14 @@ struct PageParser {
         return (list, mine, picker != nil)
     }
 
+    private func report(from: Int, to: Int) -> Report? {
+        if let i = s.find("value=\"report\" data-version=\"", from: from, to: to) {
+            var a = s.slice(i + 29, to)
+            return (try? a.integer()).map { .open(version: $0) }
+        }
+        return s.find("class=\"report-status\"", from: from, to: to) == nil ? nil : .sent
+    }
+
     mutating func vote() throws(ParseError) -> VoteResult {
         try s.require("data-result=\"")
         let result = s.text(try s.take(until: "\""))
@@ -610,6 +622,7 @@ struct PageParser {
             vote.canReact = canReact
         }
         vote.isSaved = s.find("class=\"bookmark", from: 0).map { s.has(" marked", at: $0 + 15) }
+        vote.report = report(from: s.pos, to: s.end)
         return vote
     }
 

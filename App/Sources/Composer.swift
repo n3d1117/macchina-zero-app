@@ -258,10 +258,18 @@ final class Composer {
     static let hint = "Please use AI only for minor grammar corrections."
     static let limit = 4000
 
+    static let deletion = [Markdown.Span(text: "You can delete a signed comment for 7 days, then remove your name for free. "),
+                           Markdown.Span(text: "The text stays after account deletion.", link: Site.privacy("comments"))]
+
     let root, parent: Int
     let field = TextArea()
+    let lock = PostLock()
+    /// Why the site did not take the comment.
+    private(set) var error: String? { didSet { refresh() } }
+    private var refused: String?
     var isBusy = false { didSet { field.isEditable = !isBusy } }
     var changed: () -> Void = {}
+    var ticked: () -> Void = {}
     /// Set for a draft the site handed back with an existing discussion.
     var isAnonymousDraft = false
     private var isDraft = false
@@ -284,13 +292,27 @@ final class Composer {
             guard let self else { return }
             if !keepsDraft { Self.drafts[parent] = field.content.isEmpty ? nil : field.content }
             fitted = nil
-            version += 1
-            changed()
+            if error != nil, field.content != refused { error = nil }
+            refresh()
         }
+        lock.changed = { [weak self] in self?.refresh() }
+        lock.ticked = { [weak self] in self?.ticked() }
         Self.live.add(self)
     }
 
+    private func refresh() {
+        version += 1
+        changed()
+    }
+
+    /// Shown until the text changes or is sent again.
+    func show(_ notice: String?) {
+        refused = field.content
+        error = notice
+    }
+
     func clear() {
+        error = nil
         if !keepsDraft { Self.drafts[parent] = nil }
         (isDraft, isAnonymousDraft, keepsDraft) = (false, false, false)
         field.limit = Self.limit
@@ -306,17 +328,22 @@ final class Composer {
 
     static func forget() {
         drafts = [:]
-        for composer in live.allObjects { composer.clear() }
+        for composer in live.allObjects {
+            composer.lock.stop()
+            composer.clear()
+        }
     }
 
     private var balance: Int? { if case .member(let account) = Session.shared.state { account.balance } else { nil } }
     private var isLocked: Bool { balance.map { $0 < 1 } ?? false }
     private var isTooLong: Bool { field.content.unicodeScalars.count > Self.limit }
 
+    private var canPost: Bool { !isBusy && !isTooLong && !lock.isOn }
+
     var controls: [Control] {
         let balance = balance ?? 0, padding: CGFloat = isReply ? 8 : 15, id = isReply ? "reply" : "composer"
-        let named = Control(id: "\(id).named", title: "Comment", price: 1, isEnabled: balance >= 1 && !isBusy && !isTooLong, padding: padding)
-        let anonymous = Control(id: "\(id).anonymous", title: "Comment anonymously", price: 12, isSecondary: true, isEnabled: balance >= 12 && !isBusy && !isTooLong, padding: padding)
+        let named = Control(id: "\(id).named", title: "Comment", price: 1, isEnabled: balance >= 1 && canPost, padding: padding)
+        let anonymous = Control(id: "\(id).anonymous", title: "Comment anonymously", price: 12, isSecondary: true, isEnabled: balance >= 12 && canPost, padding: padding)
         return isAnonymousDraft ? [anonymous, named] : [named, anonymous]
     }
 
@@ -333,6 +360,9 @@ final class Composer {
         var note: (ink: Ink, y: CGFloat)?
         var summary: CGRect?
         var help: (ink: Ink, y: CGFloat)?
+        var deletion: (ink: Ink, y: CGFloat)?
+        var wait: (room: PostLock.Room, y: CGFloat)?
+        var error: (ink: Ink, box: CGRect)?
         var buttons: [CGRect] = []
         var cancel: CGRect?
         var height: CGFloat = 0
@@ -386,6 +416,24 @@ final class Composer {
             }
             y += 8
         }
+        func write(_ spans: [Markdown.Span], x: CGFloat = 0, width: CGFloat, tone: StoryRow.Tone, size: CGFloat) -> (ink: Ink, height: CGFloat) {
+            var flow = Flow(zoom)
+            flow.line(spans, x: x, width: width, tone: tone, size: size, leading: size * 1.5)
+            return (flow.ink, flow.y)
+        }
+        let deletion = write(Self.deletion, width: width, tone: .muted, size: 13)
+        frames.deletion = (deletion.ink, y)
+        y += deletion.height + 8
+        if lock.isOn {
+            let room = lock.room(width, small)
+            frames.wait = (room, y)
+            y += room.height + 8
+        }
+        if let error {
+            let notice = write([Markdown.Span(text: error)], x: 16, width: width - 28, tone: .ink, size: isReply ? 13 : 14)
+            frames.error = (notice.ink, CGRect(x: 0, y: y, width: width, height: notice.height + 24))
+            y += notice.height + 32
+        }
         var x: CGFloat = 0
         let gap: CGFloat = isReply ? 8 : 14, tall = max(isReply ? 44 : 42, zoom(14) * 1.5 + 21)
         func place(_ wide: CGFloat) -> CGRect {
@@ -434,6 +482,19 @@ final class Composer {
             pen.hit("\(id).help", summary.insetBy(dx: -6, dy: -4), label: "Formatting help", value: showsHelp ? "expanded" : "collapsed", z: 3, radius: 4)
         }
         if let help = frames.help { ink(help.ink, y + help.y) }
+        if let deletion = frames.deletion {
+            ink(deletion.ink, y + deletion.y)
+            pen.hit("\(id).note", CGRect(x: x, y: y + deletion.y, width: width, height: deletion.ink.lines.last?.maxY ?? 0), role: .staticText, label: deletion.ink.plain.trimmingCharacters(in: .newlines), z: 2, isInteractive: false)
+            for link in deletion.ink.links { pen.hit("\(id).policy", link.rect.offsetBy(dx: x, dy: y + deletion.y).insetBy(dx: -4, dy: -4), role: .link, label: link.label, z: 3, radius: 4) }
+        }
+        if let wait = frames.wait { lock.draw(pen, "\(id).wait", x: x, y: y + wait.y, width: width, wait.room) }
+        if let notice = frames.error {
+            let box = notice.box.offsetBy(dx: x, dy: y)
+            pen.fill(box, theme.tint)
+            pen.fill(CGRect(x: box.minX, y: box.minY, width: 4, height: box.height), theme.voted)
+            ink(notice.ink, box.minY + 12)
+            pen.hit("\(id).error", box, role: .staticText, label: error ?? "", z: 2, isInteractive: false)
+        }
         for (control, rect) in zip(controls, frames.buttons) { control.draw(pen, rect.offsetBy(dx: x, dy: y), zoom) }
         if let cancel = frames.cancel?.offsetBy(dx: x, dy: y) {
             pen.text("Cancel", x: cancel.minX + 4, middle: cancel.midY, .regular, zoom(13), theme.active)
@@ -474,6 +535,7 @@ extension CanvasViewController {
     func post(_ composer: Composer, anonymous: Bool, done: @escaping (Int) -> Void) {
         guard case .member(let account) = Session.shared.state else { return logIn() }
         guard !composer.isBusy else { return }
+        guard !composer.lock.isOn else { return Haptics.fail(view) }
         guard !composer.field.isBlank else {
             Haptics.fail(view)
             composer.field.becomeFirstResponder()
@@ -481,6 +543,7 @@ extension CanvasViewController {
         }
         let send = { [weak self] in
             composer.isBusy = true
+            composer.show(nil)
             self?.canvas.requestRender()
             let text = composer.field.content, epoch = Session.shared.epoch
             Task { [weak self] in
@@ -498,7 +561,11 @@ extension CanvasViewController {
                     done(id)
                 } catch {
                     guard epoch == Session.shared.epoch else { return }
-                    self?.fail(error, unsure: "Connection interrupted. Reload to check your comment before trying again.")
+                    if let self { Haptics.fail(view) }
+                    if case ClientError.wait(let seconds) = error { return composer.lock.start(seconds) }
+                    let notice = if case ClientError.refused(let notice) = error { notice } else { "Could not confirm publication. Check the discussion before trying again." }
+                    composer.show(notice)
+                    UIAccessibility.post(notification: .announcement, argument: notice)
                 }
             }
         }

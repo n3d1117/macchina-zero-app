@@ -188,9 +188,15 @@ struct MarkdownWriter {
         let mark = out.count
         put("```\n")
         let body = out.count
-        var j = start
+        var j = start, colored: [Highlighter.Token] = [], opened: (at: Int, kind: Highlighter.Kind)?
         while j < end {
             if page[j] == 0x3c {
+                if let kind = syntax(at: j) {
+                    opened = (out.count - body, kind)
+                } else if let open = opened {
+                    colored.append(.init(range: open.at..<out.count - body, kind: open.kind))
+                    opened = nil
+                }
                 j = (page.index(of: 0x3e, from: j) ?? end - 1) + 1
             } else {
                 let next = min(page.index(of: 0x3c, from: j) ?? end, end)
@@ -209,8 +215,17 @@ struct MarkdownWriter {
             }
         } else {
             put("\n```")
+            if let language = Highlighter.language(of: out[body..<out.count - 4], colored: colored) { out.insert(contentsOf: language.utf8, at: mark + 3) }
         }
         return min(stop + 6, limit)
+    }
+
+    private func syntax(at i: Int) -> Highlighter.Kind? {
+        guard page.has("<span class=\"c-", at: i) else { return nil }
+        if page.has("keyword", at: i + 15) { return .keyword }
+        if page.has("comment", at: i + 15) { return .comment }
+        if page.has("number", at: i + 15) { return .number }
+        return page.has("string", at: i + 15) ? .string : nil
     }
 
     private func closesFence(from: Int) -> Bool {

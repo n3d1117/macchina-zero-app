@@ -55,6 +55,17 @@ struct Menu {
     var regions: [String] = []
 }
 
+extension Menu {
+    static func changes(_ id: String, _ canEdit: Bool, _ canAnonymize: Bool, _ canDelete: Bool, _ report: Report?) -> [Item] {
+        var items: [Item] = []
+        if canEdit { items.append(.tap("edit." + id, title: "Edit", symbol: "pencil")) }
+        if canAnonymize { items.append(.tap("anonymize." + id, title: "Remove My Name", symbol: "person.crop.circle.badge.xmark")) }
+        if canDelete { items.append(.tap("delete." + id, title: "Delete", symbol: "trash")) }
+        if case .open = report { items.append(.tap("report." + id, title: "Report…", symbol: "flag")) }
+        return items
+    }
+}
+
 extension Menu.Item {
     static func opener(_ id: String, _ url: URL) -> Self {
         switch CanvasViewController.Route(url) {
@@ -76,6 +87,19 @@ final class CanvasScrollView: UIScrollView {
         if gestureRecognizer === panGestureRecognizer, let pager = superview as? Pager, pager.isScrollEnabled,
            case let velocity = panGestureRecognizer.velocity(in: self), pager.isMoving || abs(velocity.x) > abs(velocity.y) { return false }
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
+    }
+
+    /// The least height a tab needs to keep the shared chrome where its sibling had it, however short its content.
+    private var least: CGFloat = 0
+
+    func reach(_ offset: CGFloat) {
+        least = max(least, offset + bounds.height)
+        fit(contentSize)
+    }
+
+    func fit(_ size: CGSize) {
+        let size = CGSize(width: size.width, height: max(size.height, least))
+        if contentSize != size { contentSize = size }
     }
 
     private(set) var stopped: TimeInterval = -1
@@ -199,8 +223,11 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     /// Posted after the member publishes, edits or deletes something, with its story and whether the story itself changed.
     static let postsChanged = Notification.Name("MZPostsChanged")
 
-    func announce(story: Int, isStory: Bool = false) {
-        NotificationCenter.default.post(name: Self.postsChanged, object: self, userInfo: ["story": story, "isStory": isStory])
+    func announce(story: Int, isStory: Bool = false) { Self.announce(story: story, isStory: isStory, from: self) }
+
+    /// Tells every page but the one it comes from, which may be gone already.
+    static func announce(story: Int, isStory: Bool, from page: CanvasViewController?) {
+        NotificationCenter.default.post(name: postsChanged, object: page, userInfo: ["story": story, "isStory": isStory])
     }
 
     @objc private func postChanged(_ note: Notification) {
@@ -323,7 +350,9 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         guard let page, let theirs = other.page else { return }
         let reach = max(page.chromeReach, theirs.chromeReach), mine = max(0, scrollView.contentOffset.y), current = other.scrollView.contentOffset.y
         let target = mine < reach ? mine : max(current, reach + Masthead.shrink)
-        if abs(target - current) > 0.5 { other.scrollView.contentOffset.y = target }
+        guard abs(target - current) > 0.5 else { return }
+        other.scrollView.reach(target)
+        other.scrollView.contentOffset.y = target
     }
 
     private func shown(_ i: Int) -> CanvasViewController? { i == tabIndex ? self : tabs?.page(i, from: self) }
@@ -587,7 +616,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
             case "u":
                 guard let route = scoped("u", ["stories", "comments"]) else { return nil }
                 self = route
-            case "item" where path.count >= 2:
+            case "item" where path.count >= 2 && path.last != "rss":
                 guard let id = Int(path[1]) else { return nil }
                 let anchor = url.fragment().flatMap { $0.hasPrefix("c") ? Int($0.dropFirst()) : nil }
                 self = .thread(id, comment: anchor ?? query.first { $0.name == "focus" || $0.name == "comment" }?.value.flatMap { Int($0) },
@@ -682,10 +711,14 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     }
 
     func fail(_ error: any Error, unsure: String = "Connection interrupted. Please try again.") {
-        Haptics.fail(view)
+        Self.fail(error, unsure: unsure, on: toast, from: self)
+    }
+
+    static func fail(_ error: any Error, unsure: String, on toast: Toast?, from page: CanvasViewController?) {
+        if let page { Haptics.fail(page.view) }
         switch error {
         case ClientError.refused(let notice): toast?.show(notice)
-        case ClientError.status: toast?.show("Please try again.")
+        case ClientError.status, ClientError.wait: toast?.show("Please try again.")
         default: toast?.show(unsure)
         }
     }
@@ -797,6 +830,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         guard composer.field.superview !== scrollView else { return }
         composer.field.edited()
         composer.changed = { [weak self] in self?.formChanged() }
+        composer.ticked = { [weak self] in self?.canvas.requestRender() }
         host(composer.field)
     }
 

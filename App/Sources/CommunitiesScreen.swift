@@ -119,7 +119,7 @@ final class CommunitiesScreen: CanvasPage {
     var tab: (String) -> Void = { _ in }
     var logIn: () -> Void = {}
     var showAccount: () -> Void = {}
-    private let scrollView: UIScrollView
+    private let scrollView: CanvasScrollView
     private let atlas: GlyphAtlas
     private let scale: Float
     var zoom: Zoom
@@ -131,7 +131,7 @@ final class CommunitiesScreen: CanvasPage {
     private var isRetrying = false
     private var links: [String: URL] = [:]
 
-    init(atlas: GlyphAtlas, scale: CGFloat, zoom: Zoom, scrollView: UIScrollView) {
+    init(atlas: GlyphAtlas, scale: CGFloat, zoom: Zoom, scrollView: CanvasScrollView) {
         self.atlas = atlas
         self.scale = Float(scale)
         self.zoom = zoom
@@ -177,7 +177,7 @@ final class CommunitiesScreen: CanvasPage {
         prepare()
         let height = Self.top + (layout?.height ?? 0) + (failed ? 160 : 0)
         let size = CGSize(width: viewportPt.width, height: safeArea.top + height + safeArea.bottom)
-        if scrollView.contentSize != size { scrollView.contentSize = size }
+        scrollView.fit(size)
         if let next, !failed, incoming == nil, size.height - viewportPt.height - scrollView.contentOffset.y < viewportPt.height * 2 { loadNext(next) }
         return preparing || scrollView.isTracking || scrollView.isDecelerating
     }

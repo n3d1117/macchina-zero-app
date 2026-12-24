@@ -55,7 +55,7 @@ public enum IOSSymbolRasterizer {
         case .semibold: .semibold
         case .bold, .monoBold, .boldItalic: .bold
         case .heavy: .heavy
-        case .regular, .italic, .mono: .regular
+        case .regular, .italic, .mono, .monoItalic, .digits: .regular
         }
         let cfg = UIImage.SymbolConfiguration(pointSize: pointSize, weight: weight, scale: .medium)
         guard let sym = UIImage(systemName: name, withConfiguration: cfg) else { return nil }
@@ -251,6 +251,8 @@ public final class ZeroKitIOSCanvasView: UIView, UIGestureRecognizerDelegate {
     public func renderNow() {
         requestRender()
         tick(CACurrentMediaTime())
+        // Only the first of two frames drawn in one transaction is shown.
+        requestRender()
     }
 
     private func tick(_ time: CFTimeInterval) {

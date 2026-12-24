@@ -12,6 +12,7 @@ extension Theme {
         case .voted: voted
         case .night: Theme.night
         case .gain: paper == Theme.light.paper ? Color(0x137053) : Theme.mint
+        case .string: paper == Theme.light.paper ? Color(0x11694d) : Color(0x82d7b2)
         }
     }
 }
@@ -96,6 +97,15 @@ extension Pen {
         } else {
             reply -= zoom.icon(30)
         }
+        if let report = row.comment.report {
+            let room = row.right - row.contentX, isSent = report == .sent, title = isSent ? "Reported" : "Report"
+            let size = zoom.icon(room <= 265 ? 12 : 13), gap = zoom.icon(min(max(4, room / 4 - 61), 14)), x = reply - zoom.icon(22) + gap, wide = ctx.atlas.measureWidth(text: title, role: .regular, sizePt: size)
+            text(title, x: x, middle: middle, .regular, size, isSent ? theme.active : theme.muted)
+            if let id {
+                hit("report.\(id)", CGRect(x: x - gap / 2, y: middle - zoom.icon(16.5), width: wide + gap, height: zoom.icon(33)), role: isSent ? .staticText : .button, label: title, z: 3, isInteractive: !isSent, radius: 4)
+            }
+            reply = x + wide + gap + zoom.icon(8)
+        }
         guard row.comment.canReply else { return }
         icon(.bubble, zoom.icon(16), at: CGPoint(x: reply, y: middle), theme.muted)
         text("Reply", x: reply + zoom.icon(13.3), middle: middle, .regular, zoom.icon(13), theme.muted)
@@ -103,6 +113,14 @@ extension Pen {
             let width = zoom.icon(24) + ctx.atlas.measureWidth(text: "Reply", role: .regular, sizePt: zoom.icon(13))
             hit("reply.\(id)", CGRect(x: reply - zoom.icon(11), y: middle - zoom.icon(16.5), width: width + zoom.icon(4), height: zoom.icon(33)), label: "Reply", z: 3, radius: 4)
         }
+    }
+
+    /// The author's links and the report in a post's byline.
+    func changes(_ id: String, edit: CGRect?, anonymize: CGRect?, delete: CGRect?, report: CGRect? = nil, isStory: Bool, canReport: Bool = false, dy: CGFloat) {
+        if let edit { hit("edit.\(id)", edit.offsetBy(dx: 0, dy: dy), label: isStory ? "Edit story" : "Edit", z: 1, radius: 4) }
+        if let anonymize { hit("anonymize.\(id)", anonymize.offsetBy(dx: 0, dy: dy), label: "Remove my name", z: 1, radius: 4) }
+        if let delete { hit("delete.\(id)", delete.offsetBy(dx: 0, dy: dy), label: "Delete", z: 1, radius: 4) }
+        if let report { hit("report.\(id)", report.offsetBy(dx: 0, dy: dy), role: canReport ? .button : .staticText, label: canReport ? "Report" : "Reported", z: 1, isInteractive: canReport, radius: 4) }
     }
 
     func bookmark(_ isSaved: Bool, _ size: CGFloat, at center: CGPoint, width: CGFloat, height: CGFloat, id: String?) {

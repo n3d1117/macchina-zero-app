@@ -19,6 +19,9 @@ struct MarkdownTests {
         ("testo\n\n<ul><li>a</li><li>b</li></ul>dopo", "testo\n\n- a\n- b\ndopo"),
         ("<ol><li>a<ul><li>b</li></ul></li><li>c</li></ol>", "1. a\n   - b\n2. c"),
         ("<pre><code>if a &lt; b {\n  <span class=\"c-keyword\">return</span>\n}</code></pre>", "```\nif a < b {\n  return\n}\n```"),
+        ("<pre><code><span class=\"c-keyword\">def</span> f(): <span class=\"c-comment\"># &lt;x&gt;</span></code></pre>", "```python\ndef f(): # <x>\n```"),
+        ("<pre><code><span class=\"c-keyword\">SELECT</span> <span class=\"c-string\">&#39;it&#39;&#39;s&#39;</span></code></pre>", "```sql\nSELECT 'it''s'\n```"),
+        ("<pre><code>return 1</code></pre>", "```\nreturn 1\n```"),
         ("<h2>T</h2>x<hr>y", "## T\nx\n---\ny"),
     ])
     func blocksAndInlines(html: String, expected: String) {
@@ -81,5 +84,26 @@ struct ScannerTests {
         let bytes = Array(text.utf8) + [0]
         let result = bytes.withUnsafeBufferPointer { Scanner(base: $0.baseAddress!, pos: 0, end: $0.count - 1).date(0..<$0.count - 1) }
         #expect(result == nil)
+    }
+}
+
+struct HighlighterTests {
+    private func colored(_ code: String, _ language: String, limit: Int = 2048) -> [String] {
+        let bytes = Array(code.utf8)
+        return Highlighter.tokens(bytes, language: language, limit: limit).map { "\($0.kind) " + String(decoding: bytes[$0.range], as: UTF8.self) }
+    }
+
+    @Test func tokens() {
+        #expect(colored("#include <a.h>\nint returnValue = 0x1f; /* è", "C") == ["keyword #include", "keyword int", "number 0x1f", "comment /* è"])
+        #expect(colored("fn f<'a>(c: char) { '\\n'; 'è'; 'ab }", "rs") == ["keyword fn", "string '\\n'", "string 'è'"])
+        #expect(colored("\"\"\"a\n\"b\"\"\" 'c\nif", "py") == ["string \"\"\"a\n\"b\"\"\"", "string 'c", "keyword if"])
+        #expect(colored("`a\\`\nb` /*/ x", "tsx") == ["string `a\\`\nb`", "comment /*/ x"])
+        #expect(colored("true null 'x' \"y", "json") == ["keyword true", "keyword null", "string \"y"])
+    }
+
+    @Test func limits() {
+        #expect(colored("if if if", "go", limit: 2).count == 2)
+        #expect(colored("if", "go", limit: 0).isEmpty)
+        #expect(colored("if", "swift").isEmpty)
     }
 }

@@ -194,9 +194,11 @@ final class FormScreen: CanvasPage {
         checkbox = CGRect(x: 14, y: top + 2 + (zoom(21) - box) / 2, width: box, height: box)
         checkRow = CGRect(x: 14, y: top - 4, width: page.width, height: page.flow.y - top + 8)
         page.flow.y += 14
+        wait = form.lock.isOn ? (form.lock.room(page.width, zoom(14)), page.flow.y) : nil
+        if let wait { page.flow.y += wait.room.height + 14 }
         let account: Account? = if case .member(let account) = Session.shared.state { account } else { nil }
         var control = Control(id: "form.post", title: duplicate.isAnonymous ? "Publish anonymously" : "Publish as " + (account?.name ?? ""), price: duplicate.price,
-                              isEnabled: (account?.balance ?? 0) >= duplicate.price && isChecked && !isBusy && !form.quote.isOver)
+                              isEnabled: (account?.balance ?? 0) >= duplicate.price && isChecked && !isBusy && !form.quote.isOver && !form.lock.isOn)
         control.isSecondary = duplicate.isAnonymous
         control.isStacked = true
         page.control(control, x: 14, width: page.width - 2, height: button)
@@ -204,6 +206,7 @@ final class FormScreen: CanvasPage {
     }
 
     var isChecked = false { didSet { needsLayout = true } }
+    private var wait: (room: PostLock.Room, y: CGFloat)?
     private var checkbox = CGRect.zero, checkRow = CGRect.zero
 
     private func comment(_ form: EditForm, _ page: inout FormLayout) {
@@ -289,7 +292,8 @@ final class FormScreen: CanvasPage {
         }
         guard let layout else { return }
         layout.draw(pen, y: y, isEnabled: !isBusy)
-        if case .story = kind {
+        if case .story(let form) = kind {
+            if let wait { form.lock.draw(pen, "form.wait", x: 14, y: y + wait.y, width: width - 28, wait.room) }
             let box = checkbox.offsetBy(dx: 0, dy: y)
             pen.fill(box, isChecked ? theme.active : theme.border)
             if !isChecked { pen.fill(box.insetBy(dx: 1, dy: 1), theme.paper) }
@@ -426,6 +430,7 @@ final class FormViewController: CanvasViewController {
             self?.screen.setNeedsLayout()
             self?.canvas.requestRender()
         }
+        form.ticked = { [weak self] in self?.canvas.requestRender() }
     }
 
     /// Unsaved comment edits by comment and version, so a stray swipe back loses nothing.
@@ -478,6 +483,7 @@ final class FormViewController: CanvasViewController {
 
     private func publish(_ action: StoryForm.Action) {
         guard let form, !form.isBusy else { return }
+        guard !form.lock.isOn else { return Haptics.fail(view) }
         guard case .member = Session.shared.state else { return logIn() }
         if let problem = form.problem() {
             Haptics.fail(view)
@@ -492,6 +498,7 @@ final class FormViewController: CanvasViewController {
         view.endEditing(true)
         let send = { [weak self] in
             guard let self else { return }
+            screen.error = nil
             self.send(form, action, busy: { [weak self] in self?.setBusy($0) }, failed: { [weak self] in self?.show(error: $0) }, done: { [weak self] in
                 guard let self else { return }
                 finish($0, over: origin)
@@ -549,36 +556,55 @@ extension CanvasViewController {
         let isStory = post.title != nil
         Dialog.show(in: view.window ?? view, title: isStory ? "Delete story?" : "Delete comment?", paragraphs: isStory ? [
             [Markdown.Span(text: post.title ?? "", style: .bold)],
-            [Markdown.Span(text: "You can only delete a story before its first comment. This can’t be undone.")],
+            [Markdown.Span(text: "You can delete a story during its first 7 days and only before its first comment. This can’t be undone.")],
         ] : [
             [Markdown.Span(text: "Your name and comment will disappear. If there are replies, the posting time and score will stay visible under "),
              Markdown.Span(text: "deleted comment", style: .bold), Markdown.Span(text: ". This can’t be undone.")],
-        ], actions: [Dialog.Action(title: "Cancel"), Dialog.Action(title: "Delete") { [weak self] in self?.remove(post) }])
+        ], actions: [Dialog.Action(title: "Cancel"), Dialog.Action(title: "Delete") { [weak self] in
+            self?.change(post, done: isStory ? "Story deleted" : "Comment deleted", leaves: isStory) { try await MZClient().delete(post.id, version: MZClient().deleteVersion(post.id), csrf: $0) }
+        }])
     }
 
-    private func remove(_ post: Post) {
+    func anonymize(_ post: Post) {
+        let isStory = post.title != nil
+        Dialog.show(in: navigationController?.view ?? view, title: "Remove your name?", paragraphs: (post.title.map { [[Markdown.Span(text: $0, style: .bold)]] } ?? []) + [
+            [Markdown.Span(text: "This is permanent and free.", style: .bold),
+             Markdown.Span(text: " A random name will replace yours. " + (isStory ? "The story, its score and the entire discussion will stay public." : "The text, date, score, reactions and replies will stay public."))],
+            [Markdown.Span(text: "The \(isStory ? "story" : "comment") leaves your profile and your replies inbox. You’ll lose author controls, reply alerts and future streetcred rewards for it. Past charges and rewards stay the same.")],
+            [Markdown.Span(text: "The text or someone else’s reply could still identify you. "), Markdown.Span(text: "Request removal of personal information", link: Site.privacy("contact")), Markdown.Span(text: " at any time.")],
+        ], actions: [Dialog.Action(title: "Cancel"), Dialog.Action(title: "Remove my name") { [weak self] in
+            self?.change(post, done: "Your name was removed") { try await MZClient().anonymize(post.id, version: MZClient().anonymizeVersion(post.id), csrf: $0) }
+        }], open: { [weak self] in
+            self?.browse($0)
+            return true
+        })
+    }
+
+    /// Sends a change that takes the post, or the author's name on it, away.
+    private func change(_ post: Post, done: String, leaves: Bool = false, _ send: @escaping (String) async throws -> Void) {
         guard case .member(let account) = Session.shared.state else { return }
+        // The page may close before the site answers.
+        let toast = toast
         Task { [weak self] in
             do {
-                let version = try await MZClient().deleteVersion(post.id)
-                try await MZClient().delete(post.id, version: version, csrf: account.csrf)
+                try await send(account.csrf)
+                Self.announce(story: post.story, isStory: post.title != nil, from: self)
+                toast?.show(done)
                 guard let self else { return }
                 Haptics.confirm(view)
-                announce(story: post.story, isStory: post.title != nil)
-                toast?.show(post.title == nil ? "Comment deleted" : "Story deleted")
-                if let navigationController, post.title != nil, (self as? ThreadViewController)?.storyID == post.id {
+                if let navigationController, leaves, (self as? ThreadViewController)?.storyID == post.id {
                     let stack = navigationController.viewControllers.filter { ($0 as? ThreadViewController)?.storyID != post.id }
                     navigationController.setViewControllers(stack, animated: true)
                 } else {
                     _ = await refresh()
                     canvas.requestRender()
                 }
-            } catch { self?.fail(error, unsure: "Connection interrupted. Reload to check before trying again.") }
+            } catch { Self.fail(error, unsure: "Connection interrupted. Reload to check before trying again.", on: toast, from: self) }
         }
     }
 
     func send(_ form: StoryForm, _ action: StoryForm.Action, busy: @escaping (Bool) -> Void, failed: @escaping (String) -> Void, done: @escaping (MZClient.Published?) -> Void) {
-        guard !form.isBusy, case .member(let account) = Session.shared.state else { return }
+        guard !form.isBusy, action == .find || !form.lock.isOn, case .member(let account) = Session.shared.state else { return }
         form.isBusy = true
         busy(true)
         let epoch = Session.shared.epoch
@@ -602,6 +628,7 @@ extension CanvasViewController {
                 busy(false)
                 guard epoch == Session.shared.epoch else { return }
                 self.map { Haptics.fail($0.view) }
+                if case ClientError.wait(let seconds) = error { return form.lock.start(seconds) }
                 if case ClientError.refused(let notice) = error { return failed(notice) }
                 failed(form.editing == nil ? "Could not confirm publication. Check New before trying again." : "Could not confirm the save. Check the story before trying again.")
             }

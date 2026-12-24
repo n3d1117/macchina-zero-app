@@ -63,6 +63,23 @@ nonisolated struct Flow {
         self.records = records
     }
 
+    private static func role(_ syntax: Highlighter.Kind) -> FontRole {
+        switch syntax {
+        case .keyword: .monoBold
+        case .comment: .monoItalic
+        case .number, .string: .mono
+        }
+    }
+
+    private static func tone(_ syntax: Highlighter.Kind) -> StoryRow.Tone {
+        switch syntax {
+        case .keyword: .active
+        case .comment: .muted
+        case .number: .voted
+        case .string: .string
+        }
+    }
+
     private mutating func write(_ text: String) {
         ink.plain += text
         length += text.utf16.count
@@ -82,12 +99,12 @@ nonisolated struct Flow {
                 ink.boxes.append(Ink.Box(rect: CGRect(x: x, y: top, width: 3, height: y - top), fill: .border))
             case .list(let list):
                 self.list(list, x: x, width: width, level: 0)
-            case .code(let code):
+            case .code(let sources):
                 y += max(0, 7 - margin)
                 let top = y, texts = ink.texts.count, spans = ink.lines.count, recorded = lines.count
                 y += 9
-                for source in code.replacingOccurrences(of: "\t", with: "    ").split(separator: "\n", omittingEmptySubsequences: false) {
-                    line(source.isEmpty ? [] : [Markdown.Span(text: String(source))], x: x + 12, width: .greatestFiniteMagnitude, role: .mono, size: 14, leading: 21)
+                for source in sources {
+                    line(source, x: x + 12, width: .greatestFiniteMagnitude, role: .mono, size: 14, leading: 21)
                 }
                 y += 9
                 let rect = CGRect(x: x, y: top, width: width, height: y - top), reach = (ink.lines[spans...].map(\.maxX).max() ?? x) + 12 - x
@@ -142,7 +159,7 @@ nonisolated struct Flow {
         var parts: [Part] = []
         for span in spans {
             let code = span.style.contains(.code)
-            let r: FontRole = code ? .mono : span.style.isSuperset(of: [.bold, .italic]) ? .boldItalic : span.style.contains(.bold) ? .bold : span.style.contains(.italic) ? .italic : role
+            let r: FontRole = span.syntax.map(Self.role) ?? (code ? .mono : span.style.isSuperset(of: [.bold, .italic]) ? .boldItalic : span.style.contains(.bold) ? .bold : span.style.contains(.italic) ? .italic : role)
             let s = code ? mono : size
             let font = Fonts.font(r, s)
             if code { string.append(NSAttributedString(string: "\u{200B}", attributes: [Self.font: font, Self.kern: 4])) }
@@ -151,7 +168,7 @@ nonisolated struct Flow {
             if code, string.length > start {
                 string.addAttribute(Self.kern, value: 4, range: string.mutableString.rangeOfComposedCharacterSequence(at: string.length - 1))
             }
-            parts.append(Part(range: NSRange(location: start, length: string.length - start), role: r, size: s, tone: span.link == nil ? tone : .active, link: span.link, id: links, code: code, plain: length))
+            parts.append(Part(range: NSRange(location: start, length: string.length - start), role: r, size: s, tone: span.link != nil ? .active : span.syntax.map(Self.tone) ?? tone, link: span.link, id: links, code: code, plain: length))
             write(span.text)
             if span.link != nil { links += 1 }
         }
@@ -238,7 +255,7 @@ nonisolated struct CommentLayout {
     var headingHeight: CGFloat = 0
     var parent: (rect: CGRect, id: Int)?
     var author: CGRect?
-    var context, edit, delete: CGRect?
+    var context, edit, anonymize, delete: CGRect?
     var body = Ink()
     var bodyHeight: CGFloat = 0
     var reactions: [Badge] = []
@@ -393,6 +410,7 @@ nonisolated struct ThreadLayout {
         if c.isEdited, c.status == .live { groups.append(([text("edited", .regular, .muted)], 0, 2)) }
         if c.source != nil || inbox { groups.append(([text("context", .regular, .muted)], 0, 4)) }
         if c.canEdit { groups.append(([text("Edit", .regular, .muted)], 0, 5)) }
+        if c.canAnonymize { groups.append(([text("Remove my name", .regular, .muted)], 0, 7)) }
         if c.canDelete { groups.append(([text("Delete", .regular, .muted)], 0, 6)) }
         func width(_ group: (pieces: [Piece], gap: CGFloat, tag: Int)) -> CGFloat { group.pieces.reduce(0) { $0 + $1.width } + group.gap * CGFloat(group.pieces.count - 1) }
 
@@ -441,6 +459,7 @@ nonisolated struct ThreadLayout {
                 case 4: row.context = link
                 case 5: row.edit = link
                 case 6: row.delete = link
+                case 7: row.anonymize = link
                 default: break
                 }
                 if groups[g].tag == 3 { row.author = CGRect(x: start - 4, y: top, width: x - start + 8, height: height) }

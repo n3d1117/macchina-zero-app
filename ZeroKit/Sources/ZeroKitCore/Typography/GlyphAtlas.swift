@@ -20,10 +20,12 @@ public enum FontRole: Int, Hashable, Sendable, CaseIterable {
     case serifMedium = 8
     case monoBold = 9
     case boldItalic = 10
+    case monoItalic = 11
+    case digits = 12
 
     public var weight: CGFloat {
         switch self {
-        case .regular, .italic, .mono: return 0.0
+        case .regular, .italic, .mono, .monoItalic, .digits: return 0.0
         case .medium, .monoMedium, .serifMedium: return 0.23
         case .semibold: return 0.30
         case .bold, .monoBold, .boldItalic: return 0.40
@@ -435,6 +437,10 @@ public final class GlyphAtlas {
         case .semibold: created = UIFont.systemFont(ofSize: scaledSize, weight: .semibold)
         case .bold: created = UIFont.systemFont(ofSize: scaledSize, weight: .bold)
         case .monoBold: created = UIFont.monospacedSystemFont(ofSize: scaledSize, weight: .bold)
+        case .digits: created = UIFont.monospacedDigitSystemFont(ofSize: scaledSize, weight: .regular)
+        case .monoItalic:
+            let base = UIFont.monospacedSystemFont(ofSize: scaledSize, weight: .regular) as CTFont
+            created = CTFontCreateCopyWithSymbolicTraits(base, scaledSize, nil, .italicTrait, .italicTrait) ?? base
         case .boldItalic:
             let base = UIFont.systemFont(ofSize: scaledSize, weight: .bold) as CTFont
             created = CTFontCreateCopyWithSymbolicTraits(base, scaledSize, nil, .italicTrait, .italicTrait) ?? base

@@ -1,4 +1,5 @@
 import Foundation
+import MZCore
 
 /// The server's `format.go`, so a body renders exactly as the site does.
 nonisolated enum Markdown {
@@ -13,6 +14,7 @@ nonisolated enum Markdown {
         var text: String
         var style: Style = []
         var link: URL?
+        var syntax: Highlighter.Kind?
     }
 
     struct Item {
@@ -30,18 +32,19 @@ nonisolated enum Markdown {
         case text([[Span]])
         case quote([Span])
         case list(List)
-        case code(String)
+        /// One entry per line.
+        case code([[Span]])
         case heading([Span], level: Int)
         case rule
     }
 
     static func parse(_ text: String, story: Bool) -> [Block] {
-        var parser = Parser(links: story ? 128 : 16, story: story)
+        var parser = Parser(links: story ? 128 : 16, highlights: story ? 2048 : 128, story: story)
         return parser.render(text)
     }
 
     private struct Parser {
-        var links: Int
+        var links, highlights: Int
         let story: Bool
         var blocks: [Block] = []
         var lines: [[Span]] = []
@@ -69,18 +72,18 @@ nonisolated enum Markdown {
                 }
                 rest = rest.dropFirst()
                 if line.count >= 6, line.hasPrefix(Self.fence), line.hasSuffix(Self.fence) {
-                    blocks.append(.code(String(line.dropFirst(3).dropLast(3))))
+                    blocks.append(code(String(line.dropFirst(3).dropLast(3))))
                 } else if line.hasPrefix(Self.fence) {
                     let n = rest.firstIndex { $0.trimmingCharacters(in: .whitespaces) == Self.fence } ?? rest.endIndex
-                    blocks.append(.code(rest[..<n].joined(separator: "\n")))
+                    blocks.append(code(rest[..<n].joined(separator: "\n"), language: line.dropFirst(3).trimmingCharacters(in: .whitespaces)))
                     rest = n < rest.endIndex ? rest[(n + 1)...] : rest[rest.endIndex...]
                 } else if line.hasPrefix("    ") {
-                    var code = [String(line.dropFirst(4))]
+                    var lines = [String(line.dropFirst(4))]
                     while let next = rest.first, next.hasPrefix("    ") {
-                        code.append(String(next.dropFirst(4)))
+                        lines.append(String(next.dropFirst(4)))
                         rest = rest.dropFirst()
                     }
-                    blocks.append(.code(code.joined(separator: "\n")))
+                    blocks.append(code(lines.joined(separator: "\n")))
                 } else if isHeading(line) {
                     let level = line.hasPrefix("### ") ? 3 : 2
                     blocks.append(.heading(inline(line.dropFirst(level + 1).trimmingCharacters(in: .whitespaces)), level: level))
@@ -94,6 +97,25 @@ nonisolated enum Markdown {
             }
             flush(beforeListOrQuote: false)
             return blocks
+        }
+
+        mutating func code(_ text: String, language: String = "") -> Block {
+            let bytes = Array(text.utf8), tokens = Highlighter.tokens(bytes, language: language, limit: highlights)
+            highlights -= tokens.count
+            var lines: [[Span]] = [[]], at = 0
+            func add(_ range: Range<Int>, _ syntax: Highlighter.Kind?) {
+                for (n, piece) in bytes[range].split(separator: 0x0a, omittingEmptySubsequences: false).enumerated() {
+                    if n > 0 { lines.append([]) }
+                    if !piece.isEmpty { lines[lines.count - 1].append(Span(text: String(decoding: piece, as: UTF8.self).replacingOccurrences(of: "\t", with: "    "), syntax: syntax)) }
+                }
+            }
+            for token in tokens {
+                add(at..<token.range.lowerBound, nil)
+                add(token.range, token.kind)
+                at = token.range.upperBound
+            }
+            add(at..<bytes.count, nil)
+            return .code(lines)
         }
 
         static let fence = "```"

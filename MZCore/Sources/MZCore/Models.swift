@@ -28,6 +28,37 @@ public struct Story: Sendable, Hashable, Identifiable {
     public var isSaved = false
     public var canEdit = false
     public var canDelete = false
+    public var canAnonymize = false
+    public var report: Report?
+}
+
+/// The viewer's report of someone else's post. Nil for guests and the author.
+public enum Report: Sendable, Hashable {
+    /// A report must name the version it is about.
+    case open(version: Int)
+    case sent
+}
+
+public enum ReportReason: String, Sendable, Hashable, CaseIterable {
+    case spam, scam, abuse, hate, threat, privacy, impersonation, malware, flood, offtopic, other
+
+    public var title: String {
+        switch self {
+        case .spam: "Spam or advertising"
+        case .scam: "Scam or phishing"
+        case .abuse: "Harassment or personal attacks"
+        case .hate: "Hate speech"
+        case .threat: "Threats or incitement to violence"
+        case .privacy: "Sharing private information"
+        case .impersonation: "Impersonation"
+        case .malware: "Malicious links or files"
+        case .flood: "Flooding or repeated posts"
+        case .offtopic: "Off-topic disruption"
+        case .other: "Other"
+        }
+    }
+
+    public var isFree: Bool { self == .privacy }
 }
 
 /// The viewer's side of a score, as the site's arrows show it.
@@ -52,6 +83,7 @@ public enum VoteAction: Sendable, Hashable {
     case up, down(cost: Int), undo
     case react(ReactionKind)
     case save
+    case report(ReportReason, version: Int)
 }
 
 public struct VoteResult: Sendable, Hashable {
@@ -65,8 +97,10 @@ public struct VoteResult: Sendable, Hashable {
     public var canReact = false
     /// Nil when the answer says nothing about the bookmark.
     public var isSaved: Bool?
+    /// Nil when the answer says nothing about a report.
+    public var report: Report?
 
-    public init(result: String, balance: Int, paid: Int, score: Int, ballot: Ballot, reactions: [Reaction]? = nil, mine: ReactionKind? = nil, canReact: Bool = false, isSaved: Bool? = nil) {
+    public init(result: String, balance: Int, paid: Int, score: Int, ballot: Ballot, reactions: [Reaction]? = nil, mine: ReactionKind? = nil, canReact: Bool = false, isSaved: Bool? = nil, report: Report? = nil) {
         self.result = result
         self.balance = balance
         self.paid = paid
@@ -76,6 +110,7 @@ public struct VoteResult: Sendable, Hashable {
         self.mine = mine
         self.canReact = canReact
         self.isSaved = isSaved
+        self.report = report
     }
 }
 
@@ -116,6 +151,8 @@ public struct Comment: Sendable, Hashable, Identifiable {
     public var isUnread = false
     public var canEdit = false
     public var canDelete = false
+    public var canAnonymize = false
+    public var report: Report?
     public var canReply = false
     /// The discussion a reply posts to. Nil for guests.
     public var root: Int?

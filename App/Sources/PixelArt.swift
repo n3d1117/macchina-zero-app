@@ -75,6 +75,13 @@ nonisolated enum PixelArt {
         }
     }
 
+    static func rss(size: CGFloat, scale: CGFloat) -> CGImage? {
+        draw(width: size, height: size, scale: scale) { c in
+            art(##"fill="#ed6b19" d="M0 0h16v16H0z" fill="#ffffff" d="M2 11h3v3H2zM2 6h3v1h2v1h1v1h1v2h1v3H8v-3H7v-1H6V9H5V8H2zM2 2h4v1h2v1h2v1h1v1h1v2h1v2h1v4h-2v-4h-1V8h-1V7H9V6H8V5H6V4H2z""##,
+                in: CGRect(x: 0, y: 0, width: size, height: size), units: CGSize(width: 16, height: 16), c)
+        }
+    }
+
     static func following(size: CGFloat, scale: CGFloat) -> CGImage? {
         draw(width: size, height: size, scale: scale) { c in
             art(##"fill="#508f9f" d="M1 1h16v3h3v3h1v12H5v-3H2v-3H1z" fill="#92ecc4" d="M1 1h16v2H3v10H1zM4 4h15v2H6v10H4zM7 7h14v12H7z""##
@@ -208,8 +215,12 @@ nonisolated enum PixelArt {
             return CGFloat(Double(String(decoding: bytes[from..<i], as: UTF8.self)) ?? 0)
         }
         while i < bytes.count {
+            if bytes[i] == 0x20 {
+                i += 1
+                continue
+            }
             // A number right after a segment repeats its command.
-            if bytes[i] != 0x20, bytes[i] != 0x2d, !(0x30...0x39).contains(bytes[i]) {
+            if bytes[i] != 0x2d, !(0x30...0x39).contains(bytes[i]) {
                 command = bytes[i]
                 i += 1
             }
@@ -222,8 +233,8 @@ nonisolated enum PixelArt {
             case UInt8(ascii: "H"): at.x = number()
             case UInt8(ascii: "v"): at.y += number()
             case UInt8(ascii: "V"): at.y = number()
-            case UInt8(ascii: "z"): path.closeSubpath(); at = start; continue
-            default: continue
+            case UInt8(ascii: "z"): path.closeSubpath(); at = start; command = 0; continue
+            default: return path
             }
             path.addLine(to: at)
         }

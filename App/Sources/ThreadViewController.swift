@@ -87,6 +87,8 @@ final class ThreadViewController: CanvasViewController {
         screen.host = { [weak self] in self?.host($0) }
         screen.edit = { [weak self] in self?.edit($0) }
         screen.delete = { [weak self] in self?.delete($0) }
+        screen.anonymize = { [weak self] in self?.anonymize($0) }
+        screen.report = { [weak self] in self?.report($0, version: $1) }
         screen.follow = { [weak self] in self?.follow($0) }
         screen.retarget = { [weak self] in self?.relayout(Set($0)) }
         screen.post = { [weak self] composer, anonymous in self?.post(composer, anonymous: anonymous) { self?.posted($0) } }
@@ -264,12 +266,18 @@ final class ThreadViewController: CanvasViewController {
             defer { self?.acknowledge() }
             for await batch in stream {
                 guard let self, let screen, !Task.isCancelled else { return }
-                screen.receive(batch)
+                receive(batch, screen)
                 if case .failed(let rules?) = batch { askRules(ParseError.rules(rules)) }
                 if !screen.fits(batch) { refit() }
                 canvas.requestRender()
             }
         }
+    }
+
+    private func receive(_ batch: ThreadBatch, _ screen: ThreadScreen) {
+        screen.receive(batch)
+        // The history menu names the author too.
+        if case .lead(let row) = batch { (story, title) = (row.story, row.story.title) }
     }
 
     /// Fetches the whole thread first, so the old one stays up until the new one is in hand.
@@ -286,7 +294,7 @@ final class ThreadViewController: CanvasViewController {
         refitting?.cancel()
         refitting = nil
         screen.reset()
-        for batch in batches { screen.receive(batch) }
+        for batch in batches { receive(batch, screen) }
         if !batches.allSatisfy(screen.fits) { refit() }
         acknowledge()
         canvas.requestRender()

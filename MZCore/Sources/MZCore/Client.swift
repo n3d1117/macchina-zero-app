@@ -5,6 +5,8 @@ public enum ClientError: Error, Hashable, Sendable {
     case badPath(String)
     /// The site turned the request down with this notice.
     case refused(String)
+    /// Another post has to wait this many seconds.
+    case wait(Int)
 }
 
 public struct MZClient: Sendable {
@@ -101,6 +103,7 @@ public struct MZClient: Sendable {
         case .undo: form.append(("action", "undo"))
         case .react(let kind): form.append(("action", kind.rawValue))
         case .save: form.append(("action", "save"))
+        case .report(let reason, let version): form += [("action", "report"), ("confirm", "report"), ("cost", "1"), ("reason", reason.rawValue), ("version", String(version))]
         }
         let (data, response) = try await send("/vote", form, headers: ["X-Fragment": "vote"])
         switch response.statusCode {
@@ -124,11 +127,11 @@ public struct MZClient: Sendable {
 
     // MARK: Posting
 
-    /// Posts a comment and returns its id. The site redirects to it.
+    /// Posts a comment and returns its id.
     public func comment(_ text: String, root: Int, parent: Int, anonymous: Bool, csrf: String) async throws -> Int {
-        let form = [("csrf", csrf), ("root", String(root)), ("parent", String(parent)), ("text", text), ("byline", anonymous ? "anonymous" : "named")]
-        let landing = try await write("/comment", form)
-        guard let id = landing.fragment().flatMap({ $0.hasPrefix("c") ? Int($0.dropFirst()) : nil }) else { throw ParseError.missing("comment id", offset: 0) }
+        let form = [("csrf", csrf), ("root", String(root)), ("parent", String(parent)), ("text", text), ("comment_policy", "1"), ("byline", anonymous ? "anonymous" : "named")]
+        let (location, _) = try await publish("/comment", form, "comment")
+        guard let anchor = location.range(of: "#c"), let id = Int(location[anchor.upperBound...]) else { throw ParseError.missing("comment id", offset: 0) }
         return id
     }
 
@@ -139,8 +142,12 @@ public struct MZClient: Sendable {
     }
 
     /// The version a deletion must name, from the site's confirmation page.
-    public func deleteVersion(_ id: Int) async throws -> Int {
-        let (data, response) = try await session.data(for: try request("/delete?id=\(id)"))
+    public func deleteVersion(_ id: Int) async throws -> Int { try await version("/delete", id) }
+    /// The same for removing the author's name.
+    public func anonymizeVersion(_ id: Int) async throws -> Int { try await version("/anonymize", id) }
+
+    private func version(_ path: String, _ id: Int) async throws -> Int {
+        let (data, response) = try await session.data(for: try request("\(path)?id=\(id)"))
         try Self.check(data, response)
         return try MZParser.version(data)
     }
@@ -158,6 +165,10 @@ public struct MZClient: Sendable {
 
     public func delete(_ id: Int, version: Int, csrf: String) async throws {
         _ = try await write("/delete", [("csrf", csrf), ("id", String(id)), ("version", String(version)), ("confirm", "yes")])
+    }
+
+    public func anonymize(_ id: Int, version: Int, csrf: String) async throws {
+        _ = try await write("/anonymize", [("csrf", csrf), ("id", String(id)), ("version", String(version)), ("confirm", "anonymize")])
     }
 
     public struct Submission: Sendable, Hashable {
@@ -181,29 +192,34 @@ public struct MZClient: Sendable {
     public enum Published: Sendable, Hashable { case story(Int), existing(Int) }
 
     public func submit(_ draft: Submission, _ publishing: Publishing, csrf: String) async throws -> Published {
-        var form = [("csrf", csrf), ("sub", draft.community), ("title", draft.title), ("url", draft.url), ("text", draft.text)]
+        var form = [("csrf", csrf), ("title", draft.title), ("url", draft.url), ("text", draft.text)]
         switch publishing {
         case .post(let price, let anonymous): form += [("price", String(price)), ("byline", anonymous ? "anonymous" : "named")]
         case .find: form.append(("lookup", "find"))
         case .separate(let price, let anonymous, let confirmation, let reviewed):
             form += [("price", String(price)), ("byline", anonymous ? "anonymous" : "named"), ("separate", confirmation), ("reviewed", reviewed), ("confirm", "separate")]
         }
-        let (id, status) = try await story("/submit", form)
+        let (id, status) = try await story(draft.community.isEmpty ? "/submit" : "/submit?sub=" + draft.community, form)
         return status == 200 ? .existing(id) : .story(id)
     }
 
-    /// The site's script gets a status and a Location instead of a redirect, and errors in plain text.
     private func story(_ path: String, _ form: [(String, String)]) async throws -> (id: Int, status: Int) {
-        let (data, response) = try await send(path, form, headers: ["X-Fragment": "story"])
+        let (location, status) = try await publish(path, form, "story"), parts = location.split(separator: "/")
+        guard parts.count > 1, parts[0] == "item", let id = Int(parts[1].prefix { $0 != "#" && $0 != "?" }) else { throw ParseError.missing("Location", offset: 0) }
+        return (id, status)
+    }
+
+    /// The site's script gets a status and a Location instead of a redirect, and errors in plain text.
+    private func publish(_ path: String, _ form: [(String, String)], _ fragment: String) async throws -> (location: String, status: Int) {
+        let (data, response) = try await send(path, form, headers: ["X-Fragment": fragment])
         guard 200..<300 ~= response.statusCode else {
+            if response.statusCode == 429, let seconds = response.value(forHTTPHeaderField: "Retry-After").flatMap({ Int($0) }), seconds > 0 { throw ClientError.wait(seconds) }
             if 400..<500 ~= response.statusCode, response.mimeType == "text/plain" { throw ClientError.refused(String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines)) }
             try Self.check(data, response)
             throw ClientError.status(response.statusCode)
         }
-        guard let parts = response.value(forHTTPHeaderField: "Location")?.split(separator: "/"), parts.count > 1, parts[0] == "item", let id = Int(parts[1]) else {
-            throw ParseError.missing("Location", offset: 0)
-        }
-        return (id, response.statusCode)
+        guard let location = response.value(forHTTPHeaderField: "Location") else { throw ParseError.missing("Location", offset: 0) }
+        return (location, response.statusCode)
     }
 
     /// Acknowledges replies and returns how many are left. With no ids it only asks.

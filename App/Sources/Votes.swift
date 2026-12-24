@@ -26,11 +26,21 @@ enum Haptics {
     static func fail(_ view: UIView) { UINotificationFeedbackGenerator(view: view).notificationOccurred(.error) }
 }
 
+extension Story {
+    mutating func apply(_ result: VoteResult) {
+        score = result.score
+        ballot = result.ballot
+        isSaved = result.isSaved ?? isSaved
+        report = result.report ?? report
+    }
+}
+
 extension Comment {
     mutating func apply(_ result: VoteResult) {
         score = result.score
         ballot = result.ballot
         isSaved = result.isSaved ?? isSaved
+        report = result.report ?? report
         guard let reactions = result.reactions else { return }
         self.reactions = reactions
         mine = result.mine
@@ -70,19 +80,50 @@ extension CanvasViewController {
     }
 }
 
+extension CanvasViewController {
+    func report(_ post: Post, version: Int) {
+        guard case .member = Session.shared.state, let navigation = navigationController as? Navigation else { return }
+        let reasons = ReportReason.allCases
+        Dialog.show(in: navigation.view, title: post.title == nil ? "Report comment" : "Report story", paragraphs: (post.title.map { [[Markdown.Span(text: $0)]] } ?? []) + [
+            [Markdown.Span(text: "Sharing private information", style: .bold),
+             Markdown.Span(text: " is free to report and goes straight to the moderators. Other reports cost 1 streetcred and trigger an alert after 3 distinct reports.")],
+            [Markdown.Span(text: "Contact the operator privately", link: Site.privacy("contact")), Markdown.Span(text: " to request removal of your personal data.")],
+        ], actions: [Dialog.Action(title: "Cancel"), Dialog.Action(title: "Send report")],
+        choice: Dialog.Choice(label: "Reason", placeholder: "Choose a reason…", options: reasons.map(\.title), title: { "Send report · " + (reasons[$0].isFree ? "Free" : "1 streetcred") }) { [weak navigation] in
+            if let navigation { Votes.send(post.id, .report(reasons[$0], version: version), from: navigation) }
+        }, open: { [weak self] in
+            self?.browse($0)
+            return true
+        })
+    }
+}
+
 extension Votes {
     /// Votes still inside their 60 seconds, so a late timer knows whether Undo came first.
     private static var windows: [Int: UUID] = [:]
+    private static var waiting: [Int: () -> Void] = [:]
 
     /// Lives with the navigation rather than a page, so the toast's Undo still works after the page is gone.
     static func send(_ id: Int, _ action: VoteAction, from navigation: Navigation, done: @escaping () -> Void = {}) {
-        guard case .member(let account) = Session.shared.state, busy.insert(id).inserted else { return done() }
-        let view = navigation.view!, toast = navigation.toast, epoch = Session.shared.epoch
-        if case .down = action { Haptics.confirm(view) } else { Haptics.tap(view) }
+        guard case .member(let account) = Session.shared.state else { return done() }
+        let epoch = Session.shared.epoch
+        guard busy.insert(id).inserted else {
+            // A confirmed report waits for its turn.
+            if case .report = action {
+                waiting[id] = { [weak navigation] in if let navigation, epoch == Session.shared.epoch { send(id, action, from: navigation) } }
+            }
+            return done()
+        }
+        let view = navigation.view!, toast = navigation.toast
+        switch action {
+        case .down, .report: Haptics.confirm(view)
+        default: Haptics.tap(view)
+        }
         Task { [weak navigation] in
             defer {
                 busy.remove(id)
                 done()
+                waiting.removeValue(forKey: id)?()
             }
             do {
                 let result = try await send(id, action, csrf: account.csrf)
@@ -100,6 +141,7 @@ extension Votes {
                     windows[id] = nil
                     toast.show("Vote undone")
                 case .save: toast.show(result.isSaved == true ? "Saved" : "Bookmark removed")
+                case .report(let reason, _): toast.show(reason.isFree ? "Privacy report sent for review." : "Report sent. The score is unchanged.")
                 case .react: break
                 }
             } catch {
@@ -128,6 +170,8 @@ extension Votes {
             windows[id] = nil
             var settled = result
             settled.ballot.state = .locked
+            // The rest may have changed since.
+            (settled.isSaved, settled.report, settled.reactions) = (nil, nil, nil)
             settled.score += result.ballot.mark == .down ? -1 : 1
             publish(id, settled)
         }
@@ -194,6 +238,7 @@ final class Toast: NSObject, ZeroKitIOSPageController {
         let text = lines.map { atlas.measureWidth(text: $0, role: .regular, sizePt: size) }.max() ?? 0
         let box = CGSize(width: ceil(text + undoWidth + 40), height: CGFloat(lines.count) * leading + 24)
         canvas.frame = CGRect(x: area.midX - box.width / 2, y: area.maxY - 20 - box.height, width: box.width + 3, height: box.height + 3)
+        canvas.layoutIfNeeded()
     }
 
     func step(dt: Float, viewportPt: CGSize, safeArea: UIEdgeInsets, now: CFTimeInterval) -> Bool { false }

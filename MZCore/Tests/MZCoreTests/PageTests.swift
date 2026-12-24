@@ -307,6 +307,16 @@ struct VoteTests {
         #expect(vote.canReact)
     }
 
+    @Test func reports() throws {
+        func result(_ report: String) throws -> Report? {
+            let html = #"<div data-result="reported" data-balance="4" data-paid="0"><div class="score "><b>1</b></div><div class="actions"><button class="bookmark"></button>\#(report)</div></div>"#
+            return try MZParser.vote(Array(html.utf8)).report
+        }
+        #expect(try result(#"<button name="action" value="report" data-version="3" aria-haspopup="dialog">Report</button>"#) == .open(version: 3))
+        #expect(try result(#"<span class="report-status">Reported</span>"#) == .sent)
+        #expect(try result("") == nil)
+    }
+
     @Test func notice() {
         let html = #"<p class="notice"><span data-vote-help><strong>Not enough streetcred.</strong> This vote costs 3.\#n      Keep reading to earn streetcred automatically.\#n      <a href="/about#mining">How it works</a></span></p>"#
         #expect(MZParser.notice(Array(html.utf8)) == "Not enough streetcred. This vote costs 3. Keep reading to earn streetcred automatically.")

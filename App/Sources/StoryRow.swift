@@ -15,6 +15,10 @@ nonisolated enum Fonts {
         case .italic:
             CTFontCreateCopyWithSymbolicTraits(CTFontCreateUIFontForLanguage(.system, size, nil)!, size, nil, .italicTrait, .italicTrait)
                 ?? CTFontCreateUIFontForLanguage(.system, size, nil)!
+        case .digits: UIFont.monospacedDigitSystemFont(ofSize: size, weight: .regular)
+        case .monoItalic:
+            CTFontCreateCopyWithSymbolicTraits(UIFont.monospacedSystemFont(ofSize: size, weight: .regular), size, nil, .italicTrait, .italicTrait)
+                ?? UIFont.monospacedSystemFont(ofSize: size, weight: .regular)
         case .boldItalic:
             CTFontCreateCopyWithSymbolicTraits(UIFont.systemFont(ofSize: size, weight: .bold), size, nil, .italicTrait, .italicTrait)
                 ?? UIFont.systemFont(ofSize: size, weight: .bold)
@@ -36,7 +40,7 @@ nonisolated enum Fonts {
 }
 
 nonisolated struct StoryRow {
-    enum Tone { case ink, muted, active, paper, voted, night, gain }
+    enum Tone { case ink, muted, active, paper, voted, night, gain, string }
 
     struct Text {
         var string: String
@@ -63,6 +67,8 @@ nonisolated struct StoryRow {
     private(set) var tag: CGRect?
     private(set) var edit: CGRect?
     private(set) var delete: CGRect?
+    private(set) var anonymize: CGRect?
+    private(set) var report: CGRect?
     let label: String
     private(set) var height: CGFloat = 0
 
@@ -167,7 +173,13 @@ nonisolated struct StoryRow {
         }
         if story.isEdited { add("edited", .regular, 12, .muted) }
         if story.canEdit { edit = add("Edit story", .regular, 12, .muted) }
+        if story.canAnonymize { anonymize = add("Remove my name", .regular, 12, .muted) }
         if story.canDelete { delete = add("Delete", .regular, 12, .muted) }
+        switch story.report {
+        case .open: report = add("Report", .regular, 12, .muted)
+        case .sent: report = add("Reported", .regular, 12, .muted)
+        case nil: break
+        }
         return bottom
     }
 
