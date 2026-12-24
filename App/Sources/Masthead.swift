@@ -35,6 +35,9 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
         var collapse: CGFloat = 0
         var depth: CGFloat = 0
         var leaving: CGFloat = 0
+        /// The chat covers the banner as it slides in: where its edge is, and how far it has pushed the page below.
+        var covered: CGFloat?
+        var pushed: CGFloat = 0
     }
 
     private struct Sprite {
@@ -154,8 +157,13 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
         }
         guard let transition, let root = navigation.view.layer.presentation(),
               let layer = transition.upper.viewIfLoaded?.layer.presentation() else { return state }
-        let shown = 1 - min(1, max(0, layer.convert(CGPoint.zero, to: root).x / width))
+        let edge = layer.convert(CGPoint.zero, to: root).x, shown = 1 - min(1, max(0, edge / width))
         let upper = settled(transition.upper, depth: 1), under = settled(transition.under, depth: depth(transition.under))
+        if transition.upper is ChatViewController || transition.under is ChatViewController {
+            let isUpper = transition.upper is ChatViewController, page = isUpper ? transition.under : transition.upper, state = isUpper ? under : upper
+            let pushed = page.viewIfLoaded?.layer.presentation()?.convert(CGPoint.zero, to: root).x ?? 0
+            return State(collapse: state.collapse, depth: state.depth, covered: isUpper ? max(0, edge) : width, pushed: pushed)
+        }
         return State(collapse: under.collapse + (upper.collapse - under.collapse) * shown, depth: under.depth + (upper.depth - under.depth) * shown,
                      leaving: isLeaving ? shown : 0)
     }
@@ -165,14 +173,24 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
     private func depth(_ page: UIViewController) -> CGFloat { page === navigation.viewControllers.first ? 0 : (page as? HomeViewController)?.search?.base.map(depth) ?? 1 }
 
     private func settled(_ page: UIViewController, depth: CGFloat) -> State {
-        State(collapse: (page as? CanvasViewController).map { page in
+        if page is ChatViewController { return State(collapse: 0, depth: depth, covered: 0) }
+        return State(collapse: (page as? CanvasViewController).map { page in
             let offset = page.scrollView.contentOffset.y
             return Self.collapse((page as? HomeViewController)?.search?.offset(offset) ?? offset)
         } ?? 0, depth: depth)
     }
 
     private func place() {
-        canvas.center = CGPoint(x: canvas.bounds.width / 2, y: canvas.bounds.height / 2 - Self.shrink * state.collapse)
+        canvas.center = CGPoint(x: canvas.bounds.width / 2 + state.pushed, y: canvas.bounds.height / 2 - Self.shrink * state.collapse)
+        canvas.isHidden = state.covered.map { $0 <= 0 } ?? false
+        guard let covered = state.covered, covered < width else { return canvas.layer.mask = nil }
+        let mask = canvas.layer.mask ?? CALayer()
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        mask.backgroundColor = CGColor(gray: 0, alpha: 1)
+        mask.frame = CGRect(x: 0, y: 0, width: max(0, covered - state.pushed), height: canvas.bounds.height)
+        canvas.layer.mask = mask
+        CATransaction.commit()
     }
 
     func step(dt: Float, viewportPt: CGSize, safeArea: UIEdgeInsets, now: CFTimeInterval) -> Bool {

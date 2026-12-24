@@ -17,6 +17,9 @@ public enum MZParser {
     static func keyOffer(_ html: some Collection<UInt8>) throws(ParseError) -> KeyOffer { try run(html) { p throws(ParseError) in try p.keyOffer() } }
     static func telegramLink(_ html: some Collection<UInt8>) throws(ParseError) -> TelegramLink { try run(html) { p throws(ParseError) in try p.telegramLink() } }
 
+    static func avatar(_ html: some Collection<UInt8>) -> Avatar? { (try? run(html) { p throws(ParseError) in try p.avatar() }) ?? nil }
+    static func chatTerms(_ html: some Collection<UInt8>) throws(ParseError) -> ChatTerms { try gated(html) { p throws(ParseError) in try p.chatTerms() } }
+
     private static func gated<T>(_ html: some Collection<UInt8>, _ body: (inout PageParser) throws(ParseError) -> T) throws(ParseError) -> T {
         do throws(ParseError) { return try run(html, body) } catch { throw rules(html).map(ParseError.rules) ?? error }
     }

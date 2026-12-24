@@ -31,6 +31,9 @@ nonisolated enum Icon: String {
     case closed = "M1 1L15 8L1 15z"
     case opened = "M1 1L15 1L8 15z"
     case check = "M2 7h2v2h2V7h2V5h2V3h4v2h-2v2H10v2H8v2H6v2H4V11H2z"
+    case send = "M1 7h9V5H8V3H6V1h3v2h2v2h2v2h2v2h-2v2h-2v2H9v2H6v-2h2v-2h2V9H1z"
+    case leave = "M15 9H6v2h2v2h2v2H7v-2H5v-2H3V9H1V7h2V5h2V3h2V1h3v2H8v2H6v2h9z"
+    case news = "M1 2h14v12H1zM3 4v3h10V4zm0 5v3h4V9zm6 0v1h4V9zm0 2v1h4v-1z"
 }
 
 nonisolated enum PixelArt {
@@ -86,6 +89,65 @@ nonisolated enum PixelArt {
         draw(width: size, height: size, scale: scale) { c in
             art(##"fill="#508f9f" d="M1 1h16v3h3v3h1v12H5v-3H2v-3H1z" fill="#92ecc4" d="M1 1h16v2H3v10H1zM4 4h15v2H6v10H4zM7 7h14v12H7z""##
                 + ##"fill="#24243e" d="M9 10h10v2H9zM9 14h7v2H9z""##, in: CGRect(x: 0, y: size / 22, width: size, height: size * 10 / 11), units: CGSize(width: 22, height: 20), c)
+        }
+    }
+
+    static func chat(size: CGFloat, scale: CGFloat) -> CGImage? {
+        draw(width: size, height: size, scale: scale) { c in
+            art(##"fill="#100e29" d="M1 3h20v15H11v2H8v2H4v-4H1z" fill="#a69adb" d="M2 3h18v13H10v2H7v2H5v-4H2z" fill="#fffbec" d="M2 2h18v12H9v2H7v2H5v-4H2z""##
+                + ##"fill="#32295e" d="M4 4h14v8H4z" fill="#9ceddb" d="M6 7h2v2H6zM10 7h2v2h-2zM14 7h2v2h-2z""##, in: CGRect(x: 0, y: size / 24, width: size, height: size * 11 / 12), units: CGSize(width: 24, height: 22), c)
+        }
+    }
+
+    /// The room's name, across the middle of the square.
+    static func room(size: CGFloat, scale: CGFloat) -> CGImage? {
+        draw(width: size, height: size, scale: scale) { c in
+            art(##"fill="#ffda69" d="M2 0h1v3h-1zM5 0h1v3h-1zM0 2h2v1h-2zM3 2h2v1h-2zM6 2h1v1h-1zM1 3h1v2h-1zM4 3h1v2h-1zM0 4h1v3h-1zM2 4h2v1h-2zM5 4h2v1h-2zM3 5h1v2h-1z""##
+                + ##"fill="#fff8e6" d="M9 0h2v7h-2zM11 2h3v1h-3zM13 3h2v4h-2zM17 2h4v1h-4zM16 3h2v3h-2zM20 3h2v3h-2zM17 6h4v1h-4zM23 2h3v1h-3zM27 2h3v1h-3zM23 3h2v4h-2zM26 3h2v3h-2zM29 3h2v4h-2zM33 2h4v1h-4zM32 3h2v3h-2zM36 3h2v2h-2zM34 4h2v1h-2zM33 6h5v1h-5z""##,
+                in: CGRect(x: 0, y: size * 31 / 76, width: size, height: size * 14 / 76), units: CGSize(width: 38, height: 7), c)
+        }
+    }
+
+    /// The arrow before a mention that answers a message.
+    static func answer(size: CGFloat, scale: CGFloat) -> CGImage? {
+        draw(width: size, height: size, scale: scale) { c in
+            let path = CGMutablePath()
+            c.scaleBy(x: size / 64, y: size / 64)
+            path.move(to: CGPoint(x: 38, y: 11))
+            path.addLine(to: CGPoint(x: 44, y: 11))
+            path.addArc(center: CGPoint(x: 44, y: 26), radius: 15, startAngle: -.pi / 2, endAngle: .pi / 2, clockwise: false)
+            path.addLines(between: [CGPoint(x: 44, y: 41), CGPoint(x: 20, y: 41), CGPoint(x: 20, y: 54), CGPoint(x: 4, y: 38), CGPoint(x: 20, y: 22), CGPoint(x: 20, y: 35), CGPoint(x: 44, y: 35)])
+            path.addArc(center: CGPoint(x: 44, y: 26), radius: 9, startAngle: .pi / 2, endAngle: -.pi / 2, clockwise: true)
+            path.addLine(to: CGPoint(x: 38, y: 17))
+            path.closeSubpath()
+            c.addPath(path)
+            c.setFillColor(gray: 1, alpha: 1)
+            c.fillPath()
+        }
+    }
+
+    /// The room's own icons, each on the grid the site draws it on.
+    private static let chatIcons: [String: (units: CGFloat, path: String)] = [
+        "save": (20, "M1 1h15v1h1v1h1v1h1v15H1zM5 1v7h10V1zm6 1h2v5h-2zM4 11v7h12v-7zm2 2h8v1H6zm0 2h8v1H6z"),
+        "speaker": (20, "M1 7h4V6h1V5h1V4h1V3h2v14H8v-1H7v-1H6v-1H5v-1H1zM12 6h2v2h1v4h-1v2h-2v-2h1V8h-1zM15 3h2v2h1v2h1v6h-1v2h-1v2h-2v-2h1v-2h1V7h-1V5h-1z"),
+        "silenced": (20, "M3 5h3v1h1v1h1v4H7v1H6v1H3v-1H2v-1H1V7h1V6h1zM2 14h5v1h2v1h1v3H0v-4h2z"
+            + "M10 1h9v1h1v9h-1v1h-5l-3 3v-3H9V2h1zM11 3h2v1h1v1h1V4h1V3h2v2h-1v1h-1v1h1v1h1v2h-2V9h-1V8h-1v1h-1v1h-2V8h1V7h1V6h-1V5h-1z"),
+        "strike": (29, "M2 13.5h25v2H2z"),
+        "halo": (29, "M0 11.5h29v6H0z"),
+    ]
+
+    static func chatIcon(_ name: String, size: CGFloat, scale: CGFloat) -> CGImage? {
+        guard let (units, d) = chatIcons[name] else { return nil }
+        return draw(width: size, height: size, scale: scale) { c in
+            c.scaleBy(x: size / units, y: size / units)
+            if ["strike", "halo"].contains(name) {
+                c.translateBy(x: units / 2, y: units / 2)
+                c.rotate(by: .pi / 4)
+                c.translateBy(x: -units / 2, y: -units / 2)
+            }
+            c.addPath(path(d))
+            c.setFillColor(gray: 1, alpha: 1)
+            c.fillPath(using: .evenOdd)
         }
     }
 

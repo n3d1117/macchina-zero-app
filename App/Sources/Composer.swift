@@ -80,6 +80,9 @@ final class TextArea: UITextView, UITextViewDelegate, FormField {
     static let focus = Color(0xe27546)
     var limit = Int.max
     var isSingleLine = false
+    /// Return sends, but pasted text keeps its lines.
+    var sends = false
+    private var isBreaking = false
     var isMono = false
     var leading: CGFloat = 1.45
     var placeholder = ""
@@ -155,7 +158,7 @@ final class TextArea: UITextView, UITextViewDelegate, FormField {
     }
 
     func textView(_ textView: UITextView, shouldChangeTextIn range: NSRange, replacementText string: String) -> Bool {
-        if isSingleLine, string == "\n" {
+        if isSingleLine || sends && !isBreaking, string == "\n" {
             submitted()
             return false
         }
@@ -167,6 +170,18 @@ final class TextArea: UITextView, UITextViewDelegate, FormField {
         guard fitting != string, markedTextRange == nil else { return true }
         if !fitting.isEmpty { insertText(fitting) }
         return false
+    }
+
+    override func paste(_ sender: Any?) {
+        isBreaking = true
+        super.paste(sender)
+        isBreaking = false
+    }
+
+    func newLine() {
+        isBreaking = true
+        insertText("\n")
+        isBreaking = false
     }
 
     func textViewDidChange(_ textView: UITextView) {
@@ -193,13 +208,15 @@ struct Control {
     var isGray = false
     /// A dialog's Cancel, which casts no shadow.
     var isQuiet = false
+    var isDanger = false
     var isEnabled = true
     var padding: CGFloat = 15
+    var coinGap: CGFloat = 4
 
     private static var widths: [String: CGFloat] = [:]
 
     func width(_ zoom: Zoom) -> CGFloat {
-        let key = "\(title)|\(price ?? -1)|\(note ?? "")|\(padding)|\(zoom.text)|\(isExtension)|\(isStacked)"
+        let key = "\(title)|\(price ?? -1)|\(note ?? "")|\(padding)|\(coinGap)|\(zoom.text)|\(isExtension)|\(isStacked)"
         if let width = Self.widths[key] { return width }
         let width = measure(zoom)
         Self.widths[key] = width
@@ -208,7 +225,7 @@ struct Control {
 
     private func measure(_ zoom: Zoom) -> CGFloat {
         let size = zoom(14)
-        return padding * 2 + Fonts.width(title, .monoMedium, size) + (price.map { 10 + Fonts.width((isExtension ? "+" : "") + String($0), .monoMedium, size) + 4 + zoom.icon(16) } ?? 0)
+        return padding * 2 + Fonts.width(title, .monoMedium, size) + (price.map { 10 + Fonts.width((isExtension ? "+" : "") + String($0), .monoMedium, size) + coinGap + zoom.icon(16) } ?? 0)
             + (isExtension ? Fonts.width(" for length", .monoMedium, size) : 0) + (isStacked ? 0 : note.map { 18 + Fonts.width($0, .monoMedium, zoom(12)) } ?? 0)
     }
 
@@ -216,13 +233,13 @@ struct Control {
         // A title too long for the screen shrinks to fit.
         let wide = width(zoom), zoom = wide > rect.width + 1 ? Zoom(text: zoom.text * max(0.1, (rect.width - padding * 2) / (wide - padding * 2))) : zoom
         var pen = pen
-        let theme = pen.theme, size = zoom(14), isGray = isGray && !isEnabled, ink = isGray ? theme.muted : isSecondary || isQuiet ? theme.ink : theme.paper
+        let theme = pen.theme, size = zoom(14), isGray = isGray && !isEnabled, ink = isGray ? theme.muted : isSecondary || isQuiet ? theme.ink : isDanger ? Color(0xffffff) : theme.paper
         pen.alpha *= isEnabled || isGray ? 1 : 0.6
         if !isQuiet, !isGray {
             pen.fill(CGRect(x: rect.maxX, y: rect.minY + 2, width: 2, height: rect.height), theme.ink)
             pen.fill(CGRect(x: rect.minX + 2, y: rect.maxY, width: rect.width - 2, height: 2), theme.ink)
         }
-        pen.fill(rect, isGray ? theme.line : isQuiet ? theme.tint : isSecondary ? theme.border : theme.active)
+        pen.fill(rect, isGray ? theme.line : isQuiet ? theme.tint : isSecondary ? theme.border : isDanger ? Color(0x9e3325) : theme.active)
         if isSecondary { pen.fill(rect.insetBy(dx: 1, dy: 1), theme.tint) }
         var x = rect.midX - (width(zoom) - padding * 2) / 2
         let middle = isStacked && note != nil ? rect.midY - zoom(10) : rect.midY
@@ -234,8 +251,8 @@ struct Control {
         if let price {
             x += 10
             write((isExtension ? "+" : "") + String(price), size)
-            pen.image("coin", zoom.icon(16), at: CGPoint(x: x + 4 + zoom.icon(8), y: middle))
-            x += 4 + zoom.icon(16)
+            pen.image("coin", zoom.icon(16), at: CGPoint(x: x + coinGap + zoom.icon(8), y: middle))
+            x += coinGap + zoom.icon(16)
             if isExtension { write(" for length", size) }
         }
         if let note, isStacked {

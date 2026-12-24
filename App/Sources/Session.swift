@@ -146,7 +146,7 @@ final class Session {
     }
 
     func update(balance: Int) {
-        guard case .member(var account) = state else { return }
+        guard case .member(var account) = state, account.balance != balance else { return }
         account.balance = balance
         state = .member(account)
     }

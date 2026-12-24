@@ -118,4 +118,18 @@ struct ClientTests {
         _ = MZClient(configuration: configuration)
         #expect(configuration.httpShouldSetCookies)
     }
+
+    @Test func chatting() async throws {
+        let body = #"{"Now":5,"Active":1,"Cursor":"2-0","First":"1-0","Revision":"r","More":false,"Lines":null,"Avatars":{}}"#
+        let page = try await posting(200, [:], body).chat(.send(text: "a+b & c", refs: "ned.0=1-0", nonce: "n"), cursor: "1-0", revision: "", csrf: "c")
+        #expect(page.cursor == "2-0" && page.lines.isEmpty && page.news == nil && page.balance == nil)
+        var sent = PostPage.sent.withLock { $0 }
+        #expect(sent.url.hasSuffix("/chat/sync") && sent.body == "csrf=c&revision=&cursor=1-0&op=send&text=a%2Bb%20%26%20c&refs=ned.0%3D1-0&cost=3&nonce=n")
+        await #expect(throws: ChatError(status: 403, notice: "Banned.", wait: 60)) { _ = try await posting(403, ["Retry-After": "60"], "Banned.\n").chat(.react("1-0", nil), cursor: "", revision: "", csrf: "c") }
+        sent = PostPage.sent.withLock { $0 }
+        #expect(sent.body.hasSuffix("op=react&id=1-0&kind="))
+        await #expect(throws: ChatError(status: 502, notice: "Chat unavailable. Reload to reconnect.", wait: nil)) { _ = try await posting(502, [:], String(repeating: "x", count: 300)).chat(.read, cursor: "", revision: "", csrf: "c") }
+        #expect(try await posting(200, ["X-Chat-Active": "1"], "[0,0,0]").isChatActive())
+        #expect(try await !posting(200, [:], "[0,0,0]").isChatActive())
+    }
 }

@@ -23,6 +23,10 @@ enum Sprites {
         if name == "deleted" { return PixelArt.deleted(size: size, scale: scale) }
         if name == "folder" { return PixelArt.folder(size: size, scale: scale) }
         if name == "computer" { return PixelArt.computer(size: size, scale: scale) }
+        if name == "chat" { return PixelArt.chat(size: size, scale: scale) }
+        if name == "chat.room" { return PixelArt.room(size: size, scale: scale) }
+        if name == "chat.answer" { return PixelArt.answer(size: size, scale: scale) }
+        if name.hasPrefix("chat.") { return PixelArt.chatIcon(String(name.dropFirst(5)), size: size, scale: scale) }
         if name == "following" { return PixelArt.following(size: size, scale: scale) }
         if let kind = ReactionKind(rawValue: name) { return PixelArt.reaction(kind, size: size, scale: scale) }
         return PixelArt.icon(name, size: size, scale: scale)
@@ -1048,21 +1052,30 @@ extension Pen {
         var idle = pen, cancel = pen
         idle.alpha *= Float(max(0, 2 * rest - 1))
         cancel.alpha *= Float(max(0, 1 - 2 * rest))
+        let hasChat = state.community == nil, shift: CGFloat = hasChat ? 32 : 0
+        if hasChat {
+            idle.image("chat", 24, at: CGPoint(x: 27, y: y + 19.5))
+            if ChatPulse.isActive {
+                ctx.addRect(CGRect(x: 29, y: y + 4.5, width: 12, height: 12), radiusPt: 6, fill: Theme.night, opacity: idle.alpha, clipPt: clip, layer: .cards)
+                ctx.addRect(CGRect(x: 31, y: y + 6.5, width: 8, height: 8), radiusPt: 4, fill: Color(0x6cf4b4), opacity: idle.alpha, clipPt: clip, layer: .cards)
+            }
+            if searching == nil { pen.hit("chat", CGRect(x: 6, y: y, width: 38, height: 39), label: ChatPulse.isActive ? "Home chat, active" : "Home chat", radius: 0, tint: Theme.nightText) }
+        }
         if searching != nil {
             cancel.icon(.close, 16, at: CGPoint(x: 27, y: y + 19.5), Theme.sun)
             cancel.text("Cancel", x: 43, middle: y + 19.5, .monoMedium, 13, Theme.sun)
             pen.hit("search", CGRect(x: 6, y: y, width: 98, height: 39), label: "Cancel search", highlights: highlights, radius: 0, tint: Theme.nightText)
         } else {
-            pen.hit("search", CGRect(x: 6, y: y, width: 42, height: 39), label: "Search stories", radius: 0, tint: Theme.nightText)
+            pen.hit("search", CGRect(x: 6 + (hasChat ? 38 : 0), y: y, width: hasChat ? 36 : 42, height: 39), label: "Search stories", radius: 0, tint: Theme.nightText)
         }
-        idle.icon(.search, 18, at: CGPoint(x: 27, y: y + 19.5), Theme.nightText)
+        idle.icon(.search, 18, at: CGPoint(x: 27 + shift, y: y + 19.5), Theme.nightText)
         let isMember = if case .guest = Session.shared.state { false } else { true }, isShort = isMember && width <= 420, submit: CGFloat = isShort ? 28 : 84.2
-        idle.fill(CGRect(x: 58, y: y + 9, width: submit, height: 25), Theme.sunShadow)
-        idle.fill(CGRect(x: 56, y: y + 7, width: submit, height: 25), Theme.sun)
-        idle.icon(.plus, 16, at: CGPoint(x: isShort ? 70 : 69, y: y + 19.5), Theme.night)
-        if !isShort { idle.text("Submit", x: 84, middle: y + 19.5, .monoMedium, 13, Theme.night) }
+        idle.fill(CGRect(x: 58 + shift, y: y + 9, width: submit, height: 25), Theme.sunShadow)
+        idle.fill(CGRect(x: 56 + shift, y: y + 7, width: submit, height: 25), Theme.sun)
+        idle.icon(.plus, 16, at: CGPoint(x: (isShort ? 70 : 69) + shift, y: y + 19.5), Theme.night)
+        if !isShort { idle.text("Submit", x: 84 + shift, middle: y + 19.5, .monoMedium, 13, Theme.night) }
         if searching == nil {
-            pen.hit("submit", CGRect(x: 50, y: y, width: submit + 10, height: 39), label: "Submit to " + Site.scope(state.community?.name ?? ""), radius: 0, tint: Theme.nightText)
+            pen.hit("submit", CGRect(x: 50 + shift, y: y, width: submit + 10, height: 39), label: "Submit to " + Site.scope(state.community?.name ?? ""), radius: 0, tint: Theme.nightText)
         }
         switch Session.shared.state {
         case .guest:
@@ -1071,7 +1084,7 @@ extension Pen {
             pen.hit("login", CGRect(x: width - 26 - login, y: y, width: 26 + login, height: 39), label: "Log in", radius: 0, tint: Theme.nightText)
         case .pending: break
         case .member(let account):
-            let mail = 56 + submit + 18
+            let mail = 56 + shift + submit + 18
             if state.showsInbox { idle.icon(.mail, 16, at: CGPoint(x: mail, y: y + 19.5), account.unread > 0 ? Theme.unread : Theme.nightText) }
             if state.showsInbox, searching == nil {
                 pen.hit("inbox", CGRect(x: mail - 16, y: y, width: 34, height: 39), label: account.unread == 0 ? "Replies" : "\(account.unread) unread \(account.unread == 1 ? "reply" : "replies")",

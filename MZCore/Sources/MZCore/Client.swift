@@ -80,8 +80,9 @@ public struct MZClient: Sendable {
         return (data, response)
     }
 
-    private func send(_ path: String, _ form: [(String, String)], headers: [String: String] = [:], session token: String? = nil, delegate: (any URLSessionTaskDelegate)? = nil) async throws -> (Data, HTTPURLResponse) {
+    private func send(_ path: String, _ form: [(String, String)], headers: [String: String] = [:], session token: String? = nil, timeout: TimeInterval? = nil, delegate: (any URLSessionTaskDelegate)? = nil) async throws -> (Data, HTTPURLResponse) {
         var request = try request(path), body = URLComponents()
+        if let timeout { request.timeoutInterval = timeout }
         body.queryItems = form.map { URLQueryItem(name: $0.0, value: $0.1) }
         for (name, value) in headers { request.setValue(value, forHTTPHeaderField: name) }
         request.httpMethod = "POST"
@@ -236,6 +237,34 @@ public struct MZClient: Sendable {
     public func accept(_ rules: RulesUpdate) async throws {
         _ = try await write("/account/comments", [("csrf", rules.csrf), ("next", "/"), ("accept", rules.version)])
     }
+
+    // MARK: Chat
+
+    public func chat(_ action: ChatAction, cursor: String, revision: String, csrf: String) async throws -> ChatPage {
+        try JSONDecoder().decode(ChatPage.self, from: await sync([("csrf", csrf), ("revision", revision), ("cursor", cursor)] + action.form))
+    }
+
+    public func chatProfile(_ name: String, csrf: String) async throws -> ChatProfile {
+        try JSONDecoder().decode(ChatProfile.self, from: await sync([("csrf", csrf), ("op", "profile"), ("target", name)]))
+    }
+
+    private func sync(_ form: [(String, String)]) async throws -> Data {
+        let (data, response) = try await send("/chat/sync", form, timeout: 10)
+        guard response.statusCode == 200 else {
+            let notice = data.count < 1000 ? String(decoding: data, as: UTF8.self).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+            throw ChatError(status: response.statusCode, notice: notice.isEmpty || notice.count >= 240 ? "Chat unavailable. Reload to reconnect." : notice,
+                            wait: response.value(forHTTPHeaderField: "Retry-After").flatMap { Int($0) })
+        }
+        return data
+    }
+
+    /// Whether anyone is talking on Home, which the site's header asks along with the mines.
+    public func isChatActive() async throws -> Bool {
+        let (_, response) = try await session.data(for: try request("/miniere/queues"))
+        return (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "X-Chat-Active") == "1"
+    }
+
+    public func chatTerms() async throws -> ChatTerms { try MZParser.chatTerms(try await load("/chat")) }
 
     // MARK: Account
 

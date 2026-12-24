@@ -421,7 +421,8 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         guard let page else { return }
         guard isSliding else {
             page.buildScene(ctx: ctx, viewportPt: viewportPt, safeArea: safeArea, scale: scale, isLightMode: isLightMode, activeTouchPt: activeTouchPt, pressedID: pressedID)
-            return refresher.draw(ctx, width: viewportPt.width, top: safeArea.top, pull: -scrollView.contentOffset.y, scale: scale)
+            if refreshes { refresher.draw(ctx, width: viewportPt.width, top: safeArea.top, pull: -scrollView.contentOffset.y, scale: scale) }
+            return
         }
         let width = viewportPt.width, screen = CGRect(origin: .zero, size: viewportPt), slide = slide, offset = scrollView.contentOffset.y
         let away = slide.pages.first { $0.index == tabIndex }.map { min(1, abs($0.offset)) } ?? 1
@@ -450,6 +451,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         case "search": toggleSearch()
         case "inbox": show(Self.inbox)
         case "submit": submit()
+        case "chat": show("/chat")
         default: page?.handleTap(id: id, pointPt: pointPt)
         }
     }
@@ -596,6 +598,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
             case nil where query.isEmpty: self = .page("/")
             case "new" where path.count == 1 && query.isEmpty: self = .page("/new")
             case "comments" where path.count == 1 && query.isEmpty: self = .page("/comments")
+            case "chat" where path.count == 1 && query.isEmpty: self = .page("/chat")
             case "communities" where path.count == 1 && query.isEmpty: self = .page("/communities")
             case "following" where path.count == 1 && query.isEmpty: self = .page("/following")
             case "saved" where path.count == 1 && query.isEmpty: self = .page("/saved")
@@ -740,6 +743,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     static func page(_ path: String) -> CanvasViewController {
         if path == "/communities" { return CommunitiesViewController() }
+        if path == "/chat" { return ChatViewController() }
         if path == "/account/streetcred" { return LedgerViewController() }
         if path.hasPrefix("/account") { return AccountViewController(editing: path.hasSuffix("#avatar")) }
         guard path.split(separator: "?").first == "/search" else { return HomeViewController(path: path) }
@@ -748,9 +752,13 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     private func show(_ path: String) {
         guard let navigationController else { return }
-        if path.hasPrefix("/account"), case .guest = Session.shared.state { return logIn() }
+        if path.hasPrefix("/account") || path == "/chat", case .guest = Session.shared.state { return logIn() }
         if address == path { return scrollView.setContentOffset(.zero, animated: true) }
         if let i = tabs?.paths.firstIndex(of: path) { return slide(to: i) }
+        if path == "/chat", let chat = navigationController.viewControllers.last(where: { $0 is ChatViewController }) {
+            navigationController.popToViewController(chat, animated: true)
+            return
+        }
         // One account page at a time, as it may hold unsaved changes.
         if path.hasPrefix("/account"), !path.hasPrefix("/account/"), let account = navigationController.viewControllers.last(where: { $0 is AccountViewController }) as? AccountViewController {
             navigationController.popToViewController(account, animated: true)
@@ -1052,10 +1060,14 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         }
     }
 
+    /// The part of the screen that scrolls clear of the bars.
+    var readable: CGRect { view.bounds.inset(by: view.safeAreaInsets) }
+
     private func move(to y: CGFloat) -> Bool {
-        let target = min(max(0, y), max(0, scrollView.contentSize.height - scrollView.bounds.height))
+        let low = refreshes ? 0 : -scrollView.contentInset.top, target = min(max(low, y), max(low, scrollView.contentSize.height + (refreshes ? 0 : scrollView.contentInset.bottom) - scrollView.bounds.height))
         guard abs(target - scrollView.contentOffset.y) > 1 else { return false }
         scrollView.setContentOffset(CGPoint(x: 0, y: target), animated: false)
+        moved()
         canvas.renderNow()
         return true
     }
@@ -1066,7 +1078,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
             tabs.show(i, from: self)
             return true
         }
-        let step = (view.bounds.height - view.safeAreaInsets.top) * 0.85
+        let step = readable.height * 0.85
         let moved = switch direction {
         case .down, .previous: move(to: scrollView.contentOffset.y - step)
         case .up, .next: move(to: scrollView.contentOffset.y + step)
@@ -1076,9 +1088,15 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         return moved
     }
 
+    /// Whether what VoiceOver moved to scrolls with the page.
+    func scrolls(_ rect: CGRect) -> Bool { true }
+    /// The page has moved without a finger on it.
+    func moved() {}
+
     private func reveal(_ rect: CGRect) {
         Session.shared.touch()
-        let room = view.bounds.inset(by: view.safeAreaInsets), offset = scrollView.contentOffset.y
+        guard scrolls(rect) else { return }
+        let room = readable, offset = scrollView.contentOffset.y
         if rect.minY < room.minY || (rect.maxY > room.maxY && rect.minY > room.midY) {
             if move(to: offset + rect.minY - room.minY - 20) { UIAccessibility.post(notification: .layoutChanged, argument: nil) }
         }

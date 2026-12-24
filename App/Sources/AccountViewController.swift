@@ -448,10 +448,16 @@ final class AccountViewController: CanvasViewController, PHPickerViewControllerD
         toast?.show(message)
     }
 
-    /// The copy handed to the share sheet goes away with it.
     private func export(_ data: Data) {
         let file = URL.temporaryDirectory.appending(path: "macchinazero.json")
         guard (try? data.write(to: file, options: .completeFileProtection)) != nil else { return }
+        export(file)
+    }
+}
+
+extension CanvasViewController {
+    /// Hands a file to the share sheet. It goes away with it.
+    func export(_ file: URL) {
         let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
         sheet.popoverPresentationController?.sourceView = view
         sheet.popoverPresentationController?.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 0, height: 0)

@@ -712,7 +712,17 @@ struct PageParser {
         return Author(name: known ?? byline, isAnonymous: known == nil, isModerator: badge, avatar: picture)
     }
 
-    private mutating func avatar() throws(ParseError) -> Avatar? { try avatar(&s) }
+    mutating func chatTerms() throws(ParseError) -> ChatTerms {
+        var terms = ChatTerms()
+        try s.require("<section id=\"chat\"")
+        guard let end = s.find(">", from: s.pos) else { throw .missing("chat", offset: s.pos) }
+        terms.moderates = s.find("data-moderator", from: s.pos, to: end) != nil
+        if s.skip("data-included-chars=\"") { terms.included = try s.integer() }
+        if s.skip("id=\"join-yes\" value=\"") { terms.cost = try s.integer() }
+        return terms
+    }
+
+    mutating func avatar() throws(ParseError) -> Avatar? { try avatar(&s) }
 
     private func avatar(_ a: inout Scanner) throws(ParseError) -> Avatar? {
         try a.require("<svg class=\"avatar\"")

@@ -1,4 +1,5 @@
 import SafariServices
+import MZCore
 import UIKit
 
 @main
@@ -35,6 +36,7 @@ final class Window: UIWindow {
 final class Navigation: UINavigationController, UIGestureRecognizerDelegate, UINavigationControllerDelegate {
     private(set) lazy var masthead = Masthead(self)
     let toast = Toast()
+    private var watching: Task<Void, Never>?
 
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -54,6 +56,7 @@ final class Navigation: UINavigationController, UIGestureRecognizerDelegate, UIN
                 page.canvas.requestRender()
             }
         }
+        watchChat()
         NotificationCenter.default.addObserver(self, selector: #selector(returned), name: UIApplication.willEnterForegroundNotification, object: nil)
     }
 
@@ -66,7 +69,28 @@ final class Navigation: UINavigationController, UIGestureRecognizerDelegate, UIN
         masthead.layout(width: view.bounds.width, inset: view.window?.safeAreaInsets.top ?? 0)
     }
 
+    /// Asks whether anyone is talking on Home while its icon is on screen, as often as the site.
+    private func watchChat() {
+        watching?.cancel()
+        watching = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1))
+            while !Task.isCancelled {
+                if let self, showsChat, let isActive = try? await MZClient().isChatActive(), isActive != ChatPulse.isActive {
+                    ChatPulse.isActive = isActive
+                    for case let page as CanvasViewController in viewControllers { page.canvas.requestRender() }
+                }
+                try? await Task.sleep(for: .seconds(15))
+            }
+        }
+    }
+
+    private var showsChat: Bool {
+        guard UIApplication.shared.applicationState == .active, presentedViewController == nil, let page = topViewController as? CanvasViewController, !(page is ChatViewController) else { return false }
+        return page.page?.toolbar.community == nil && page.scrollView.contentOffset.y < 40
+    }
+
     @objc private func returned() {
+        watchChat()
         masthead.returned()
         Session.shared.opened()
     }

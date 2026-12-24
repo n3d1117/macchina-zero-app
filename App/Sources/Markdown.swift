@@ -38,14 +38,15 @@ nonisolated enum Markdown {
         case rule
     }
 
-    static func parse(_ text: String, story: Bool) -> [Block] {
-        var parser = Parser(links: story ? 128 : 16, highlights: story ? 2048 : 128, story: story)
+    /// Chat folds runs of empty lines into one.
+    static func parse(_ text: String, story: Bool, isChat: Bool = false) -> [Block] {
+        var parser = Parser(links: story ? 128 : 16, highlights: story ? 2048 : 128, story: story, isChat: isChat)
         return parser.render(text)
     }
 
     private struct Parser {
         var links, highlights: Int
-        let story: Bool
+        let story, isChat: Bool
         var blocks: [Block] = []
         var lines: [[Span]] = []
 
@@ -57,8 +58,15 @@ nonisolated enum Markdown {
         }
 
         mutating func render(_ text: String) -> [Block] {
-            var rest = text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)[...]
-            while let line = rest.first {
+            var rest = (isChat ? text.replacing(/[\u{2028}\u{2029}]/, with: "\n") : text).replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false).map(String.init)[...]
+            while var line = rest.first {
+                if isChat, ChatText.isBlank(line) {
+                    if lines.last?.isEmpty == true {
+                        rest = rest.dropFirst()
+                        continue
+                    }
+                    line = ""
+                }
                 let (tag, _) = listMarker(line)
                 let quote = line.hasPrefix(">")
                 if tag != nil || quote {

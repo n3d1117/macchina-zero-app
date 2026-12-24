@@ -7,6 +7,7 @@ final class Dialog: NSObject, ZeroKitIOSPageController {
     struct Action {
         var title: String
         var price: Int?
+        var isDanger = false
         var isEnabled = true
         var run: () -> Void = {}
     }
@@ -28,6 +29,11 @@ final class Dialog: NSObject, ZeroKitIOSPageController {
     }
 
     private static let backdrop = Color(0x17142b)
+    /// How the room's own dialogs look: its paper, a faint shadow and a Cancel like any other button.
+    private let isChat: Bool
+    /// What is about to go, below the question.
+    private let quote: [String]
+    private var quoted = CGRect.zero
     private static let sizes: [UIContentSizeCategory] = [.extraSmall, .small, .medium, .large, .extraLarge, .extraExtraLarge, .extraExtraExtraLarge,
                                                          .accessibilityMedium, .accessibilityLarge, .accessibilityExtraLarge, .accessibilityExtraExtraLarge,
                                                          .accessibilityExtraExtraExtraLarge]
@@ -52,26 +58,28 @@ final class Dialog: NSObject, ZeroKitIOSPageController {
     private var tallest: CGFloat = 0
 
     /// The first action cancels, like the site's autofocused Cancel.
-    @discardableResult static func show(in view: UIView, title: String, paragraphs: [[Markdown.Span]], actions: [Action], choice: Choice? = nil, open: @escaping (URL) -> Bool = { _ in false }) -> Dialog {
+    @discardableResult static func show(in view: UIView, title: String, quote: String = "", paragraphs: [[Markdown.Span]], actions: [Action], choice: Choice? = nil, isChat: Bool = false, open: @escaping (URL) -> Bool = { _ in false }) -> Dialog {
         let room = view.bounds.inset(by: (view.window ?? view).safeAreaInsets).height - 32
         let smaller = Self.sizes.filter { $0 <= view.traitCollection.preferredContentSizeCategory }.reversed()
-        var dialog = Dialog(title: title, paragraphs: paragraphs, actions: actions, choice: choice, zoom: Zoom(view.traitCollection), width: view.bounds.width)
+        var dialog = Dialog(title: title, quote: quote, isChat: isChat, paragraphs: paragraphs, actions: actions, choice: choice, zoom: Zoom(view.traitCollection), width: view.bounds.width)
         for size in smaller where dialog.tallest > room {
-            dialog = Dialog(title: title, paragraphs: paragraphs, actions: actions, choice: choice, zoom: Zoom(UITraitCollection(preferredContentSizeCategory: size)), width: view.bounds.width)
+            dialog = Dialog(title: title, quote: quote, isChat: isChat, paragraphs: paragraphs, actions: actions, choice: choice, zoom: Zoom(UITraitCollection(preferredContentSizeCategory: size)), width: view.bounds.width)
         }
         dialog.open = open
         dialog.present(in: view)
         return dialog
     }
 
-    private init(title: String, paragraphs: [[Markdown.Span]], actions: [Action], choice: Choice?, zoom: Zoom, width: CGFloat) {
+    private init(title: String, quote: String, isChat: Bool, paragraphs: [[Markdown.Span]], actions: [Action], choice: Choice?, zoom: Zoom, width: CGFloat) {
         self.actions = actions
         self.choice = choice
         self.paragraphs = paragraphs
-        self.width = min(zoom(410), width - 32)
+        self.width = isChat ? min(zoom(460), width * 0.94) : min(zoom(410), width - 32)
+        self.isChat = isChat
+        self.quote = quote.isEmpty ? [] : Self.excerpt(quote).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         heading = title
         self.zoom = zoom
-        label = ([title] + paragraphs.map { $0.map(\.text).joined() }).joined(separator: ". ")
+        label = ([title] + (quote.isEmpty ? [] : [quote]) + paragraphs.map { $0.map(\.text).joined() }).joined(separator: ". ")
         super.init()
         if let choice {
             self.actions[actions.count - 1].isEnabled = false
@@ -92,6 +100,12 @@ final class Dialog: NSObject, ZeroKitIOSPageController {
         tallest = max(tallest, canvas.bounds.height)
         canvas.controller = self
         canvas.rendersOnChangeOnly = true
+    }
+
+    /// As much of a message as leaves room for the buttons.
+    private static func excerpt(_ text: String) -> String {
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: false), start = lines.prefix(5).joined(separator: "\n").prefix(240)
+        return start.count < text.count ? start + "…" : text
     }
 
     private func offer(_ choice: Choice) {
@@ -115,6 +129,14 @@ final class Dialog: NSObject, ZeroKitIOSPageController {
         var flow = Flow(zoom)
         flow.y = 23
         flow.line([Markdown.Span(text: heading)], x: x, width: room, role: .bold, size: 19, leading: 19 * 1.35)
+        if !quote.isEmpty {
+            flow.y += zoom(15)
+            quoted = CGRect(x: x, y: flow.y, width: room, height: 0)
+            flow.y += 8
+            for text in quote { flow.line(text.isEmpty ? [] : [Markdown.Span(text: text)], x: x + 15, width: room - 27, size: 15, leading: 15 * 1.5) }
+            flow.y += 8
+            quoted.size.height = flow.y - quoted.minY
+        }
         for spans in paragraphs {
             flow.y += zoom(15)
             flow.line(spans, x: x, width: room, size: 15, leading: 15 * 1.5)
@@ -127,28 +149,28 @@ final class Dialog: NSObject, ZeroKitIOSPageController {
             flow.y = picker.frame.maxY
         }
         flow.y += zoom(15)
-        let size = zoom(14), height = size * 1.35 + 20, widths = actions.indices.map { min(room, Self.control(actions, $0).width(zoom)) }
+        let height = isChat ? max(42, zoom(13) * 1.5 + 16) : zoom(14) * 1.35 + 20, gap: CGFloat = isChat ? 12 : 16, widths = actions.indices.map { min(room, control(actions, $0).width(buttonZoom)) }
         var lines: [[Int]] = [[]], used: CGFloat = 0
         for (n, w) in widths.enumerated() {
-            if !lines[lines.count - 1].isEmpty, used + 16 + w > room {
+            if !lines[lines.count - 1].isEmpty, used + gap + w > room {
                 lines.append([])
                 used = 0
             }
-            used += (lines[lines.count - 1].isEmpty ? 0 : 16) + w
+            used += (lines[lines.count - 1].isEmpty ? 0 : gap) + w
             lines[lines.count - 1].append(n)
         }
         var y = flow.y
         buttons = []
         for line in lines {
-            var x = width - 23 - line.map { widths[$0] }.reduce(0, +) - 16 * CGFloat(line.count - 1)
+            var x = width - 23 - line.map { widths[$0] }.reduce(0, +) - gap * CGFloat(line.count - 1)
             for n in line {
                 buttons.append(CGRect(x: x, y: y, width: widths[n], height: height))
-                x += widths[n] + 16
+                x += widths[n] + gap
             }
-            y += height + 16
+            y += height + gap
         }
         ink = flow.ink
-        canvas.bounds.size = CGSize(width: width + 4, height: y - 16 + 23 + 4)
+        canvas.bounds.size = CGSize(width: width + 4, height: y - gap + 23 + 4)
     }
 
     private func present(in view: UIView) {
@@ -156,7 +178,7 @@ final class Dialog: NSObject, ZeroKitIOSPageController {
         scrim.owner = self
         scrim.frame = view.bounds
         scrim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        scrim.backgroundColor = UIColor(red: CGFloat(Self.backdrop.x), green: CGFloat(Self.backdrop.y), blue: CGFloat(Self.backdrop.z), alpha: 0.5)
+        scrim.backgroundColor = UIColor(red: CGFloat(Self.backdrop.x), green: CGFloat(Self.backdrop.y), blue: CGFloat(Self.backdrop.z), alpha: isChat ? 0.4 : 0.5)
         scrim.accessibilityViewIsModal = true
         canvas.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
         canvas.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin, .flexibleTopMargin, .flexibleBottomMargin]
@@ -166,6 +188,12 @@ final class Dialog: NSObject, ZeroKitIOSPageController {
         UIView.animate(withDuration: 0.15) { self.scrim.alpha = 1 }
         Haptics.pick(view)
         UIAccessibility.post(notification: .screenChanged, argument: canvas)
+    }
+
+    /// Takes the question away unanswered, once it no longer applies.
+    func dismiss() {
+        for n in actions.indices { actions[n].run = {} }
+        close(nil)
     }
 
     private func close(_ action: Action?) {
@@ -180,12 +208,22 @@ final class Dialog: NSObject, ZeroKitIOSPageController {
     func step(dt: Float, viewportPt: CGSize, safeArea: UIEdgeInsets, now: CFTimeInterval) -> Bool { false }
 
     func buildScene(ctx: RenderContext, viewportPt: CGSize, safeArea: UIEdgeInsets, scale: Float, isLightMode: Bool, activeTouchPt: CGPoint?, pressedID: String?) {
-        let theme: Theme = isLightMode ? .light : .dark, pen = Pen(ctx: ctx, theme: theme, pressed: pressedID)
-        ctx.clearColor = theme.paper + (Self.backdrop - theme.paper) * 0.5
+        let theme: Theme = isChat ? (isLightMode ? ChatTheme.light : .dark).dialog : isLightMode ? .light : .dark, pen = Pen(ctx: ctx, theme: theme, pressed: pressedID)
+        ctx.clearColor = theme.paper + (Self.backdrop - theme.paper) * (isChat ? 0.4 : 0.5)
         let panel = CGRect(x: 0, y: 0, width: viewportPt.width - 4, height: viewportPt.height - 4)
-        pen.fill(panel.offsetBy(dx: 4, dy: 4), theme.active)
+        if isChat {
+            var shade = pen
+            shade.alpha = 1 / 3
+            shade.fill(panel.offsetBy(dx: 4, dy: 4), Color(0x111020))
+        } else {
+            pen.fill(panel.offsetBy(dx: 4, dy: 4), theme.active)
+        }
         pen.fill(panel, theme.border)
         pen.fill(panel.insetBy(dx: 1, dy: 1), theme.paper)
+        if !quote.isEmpty {
+            pen.fill(quoted, isLightMode ? ChatTheme.light.slate : ChatTheme.dark.slate)
+            pen.fill(CGRect(x: quoted.minX, y: quoted.minY, width: 3, height: quoted.height), theme.border)
+        }
         pen.ink(ink, dy: 0)
         pen.hit("dialog", panel, role: .staticText, label: label, isInteractive: false)
         for link in ink.links { pen.hit("link.\(link.id)", link.rect, role: .link, label: link.label, z: 1, radius: 4) }
@@ -197,10 +235,16 @@ final class Dialog: NSObject, ZeroKitIOSPageController {
             pen.icon(.chevron, size, at: CGPoint(x: box.maxX - 12 - size / 2, y: box.midY), theme.muted)
             pen.hit("dialog.choice", box, role: .popUpButton, label: choice.label, value: value, z: 1, radius: 0)
         }
-        for (n, rect) in buttons.enumerated() { Self.control(actions, n).draw(pen, rect, zoom) }
+        for (n, rect) in buttons.enumerated() { control(actions, n).draw(pen, rect, buttonZoom) }
     }
 
-    private static func control(_ actions: [Action], _ n: Int) -> Control { Control(id: "action.\(n)", title: actions[n].title, price: actions[n].price, isQuiet: n == 0 && actions.count > 1, isEnabled: actions[n].isEnabled) }
+    private var buttonZoom: Zoom { isChat ? Zoom(text: zoom.text * 13 / 14) : zoom }
+
+    private func control(_ actions: [Action], _ n: Int) -> Control {
+        let isFirst = n == 0 && actions.count > 1
+        return Control(id: "action.\(n)", title: actions[n].title, price: actions[n].price, isSecondary: isFirst && isChat, isQuiet: isFirst && !isChat,
+                       isDanger: actions[n].isDanger, isEnabled: actions[n].isEnabled, padding: isChat ? 10 : 15, coinGap: isChat ? 8 : 4)
+    }
 
     func handleTap(id: String, pointPt: CGPoint) {
         if let link = ink.links.first(where: { "link.\($0.id)" == id }) {
