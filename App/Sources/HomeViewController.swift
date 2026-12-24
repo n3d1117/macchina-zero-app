@@ -1,9 +1,14 @@
 import MZCore
+#if os(macOS)
+import AppKit
+import ZeroKitMac
+#else
 import UIKit
 import ZeroKitIOS
+#endif
 
 final class HomeViewController: CanvasViewController {
-    private lazy var screen = HomeScreen(path: path, search: search, atlas: canvas.renderContext.atlas, scale: traitCollection.displayScale, zoom: Zoom(traitCollection), scrollView: scrollView)
+    private lazy var screen = HomeScreen(path: path, search: search, atlas: canvas.renderContext.atlas, scale: traitCollection.displayScale, zoom: fit, scrollView: scrollView)
     private let client = MZClient()
     private(set) var path: String
     let search: Search?
@@ -46,7 +51,6 @@ final class HomeViewController: CanvasViewController {
         super.viewDidLoad()
         page = screen
         title = name
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: HomeViewController, _) in self.refit() }
         if let search { host(search) }
         screen.loadNext = { [weak self] path in self?.load(path) }
         screen.logIn = { [weak self] in self?.logIn() }
@@ -101,11 +105,15 @@ final class HomeViewController: CanvasViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         canvas.requestRender()
+        #if os(macOS)
+        screen.deselect()
+        #else
         guard let transitionCoordinator, transitionCoordinator.isInteractive else { return screen.deselect() }
         screen.transition = { [weak transitionCoordinator] in transitionCoordinator?.percentComplete ?? 1 }
         transitionCoordinator.notifyWhenInteractionChanges { [weak self] context in
             if context.isCancelled { self?.screen.reselect() } else { self?.screen.deselect() }
         }
+        #endif
     }
 
     override func viewIsAppearing(_ animated: Bool) {
@@ -119,14 +127,16 @@ final class HomeViewController: CanvasViewController {
 
     override func viewWillDisappear(_ animated: Bool) {
         super.viewWillDisappear(animated)
-        search?.field.resignFirstResponder()
+        search?.field.unfocus()
     }
 
     // MARK: Search
 
     private func host(_ search: Search) {
         scrollView.addSubview(search.field)
+        #if os(iOS)
         scrollView.keyboardDismissMode = .onDrag
+        #endif
         canvas.accessibleViews = [search.field]
         search.submit = { [weak self] in self?.find($0) }
         search.changed = { [weak self] in self?.canvas.requestRender() }
@@ -203,27 +213,31 @@ final class HomeViewController: CanvasViewController {
         load(path)
     }
 
+    override func resized() { refit() }
+
     private func refit() {
-        if screen.zoom != Zoom(traitCollection) {
-            screen.zoom = Zoom(traitCollection)
+        if screen.zoom != fit {
+            screen.zoom = fit
             screen.title(width: view.bounds.width)
         }
         if search != nil { canvas.requestRender() }
         if let banner = screen.banner, banner.zoom != screen.zoom {
             let zoom = screen.zoom
             Task {
-                screen.banner = await HomeScreen.banner(banner.info, width: banner.width, zoom: zoom)
+                let banner = await HomeScreen.banner(banner.info, width: zoom.width, zoom: zoom)
+                guard screen.zoom == zoom else { return }
+                screen.banner = banner
                 canvas.requestRender()
             }
         }
         let first = screen.stale(screen.zoom)
         guard refitting == nil, !first.items.isEmpty || first.profile != nil || !first.stories.isEmpty else { return }
-        let width = view.bounds.width, scale = traitCollection.displayScale
+        let scale = traitCollection.displayScale
         refitting = Task {
             while true {
                 let zoom = screen.zoom, stale = screen.stale(zoom), path = path, generation = screen.generation
                 if stale.items.isEmpty, stale.profile == nil, stale.stories.isEmpty { break }
-                let fresh = await HomeScreen.layout(stale.items, profile: stale.profile, stories: stale.stories, path: path, width: width, scale: scale, zoom: zoom)
+                let fresh = await HomeScreen.layout(stale.items, profile: stale.profile, stories: stale.stories, path: path, width: zoom.width, scale: scale, zoom: zoom)
                 guard path == self.path, generation == screen.generation else { continue }
                 screen.replace(fresh.rows, profile: fresh.profile, band: fresh.band)
             }
@@ -269,7 +283,7 @@ final class HomeViewController: CanvasViewController {
 
     private func update(_ items: [FeedRow.Entry]) {
         guard !items.isEmpty else { return }
-        let width = view.bounds.width, scale = traitCollection.displayScale, zoom = screen.zoom, path = path, generation = screen.generation
+        let zoom = screen.zoom, width = zoom.width, scale = traitCollection.displayScale, path = path, generation = screen.generation
         Task {
             let fresh = await HomeScreen.layout(items, profile: nil, path: path, width: width, scale: scale, zoom: zoom)
             guard generation == screen.generation else { return }
@@ -281,7 +295,7 @@ final class HomeViewController: CanvasViewController {
     private typealias Fresh = (rows: [FeedRow], profile: ProfileHeader?, next: String?, banner: Banner?, band: HomeCommunities?)
 
     private func fetch(_ next: String) async throws -> Fresh {
-        let width = view.bounds.width, scale = traitCollection.displayScale, epoch = Session.shared.epoch, path = path
+        let zoom = screen.zoom, width = zoom.width, scale = traitCollection.displayScale, epoch = Session.shared.epoch, path = path
         let viewer: @Sendable (Data) -> Void = { html in
             if let viewer = try? MZParser.viewer(html) { Task { @MainActor in Session.shared.receive(viewer, from: epoch) } }
         }
@@ -297,8 +311,8 @@ final class HomeViewController: CanvasViewController {
             profile = nil
             if let search, next == self.path { search.answer = page.message }
         }
-        let fresh = await HomeScreen.layout(FeedRow.entries(page.items), profile: profile, stories: next == "/" ? page.communityStories : [], path: path, width: width, scale: scale, zoom: screen.zoom)
-        return (fresh.rows, fresh.profile, page.next, await HomeScreen.banner(page.info, width: width, zoom: screen.zoom), fresh.band)
+        let fresh = await HomeScreen.layout(FeedRow.entries(page.items), profile: profile, stories: next == "/" ? page.communityStories : [], path: path, width: width, scale: scale, zoom: zoom)
+        return (fresh.rows, fresh.profile, page.next, await HomeScreen.banner(page.info, width: width, zoom: zoom), fresh.band)
     }
 
     override func refresh() async -> Bool {

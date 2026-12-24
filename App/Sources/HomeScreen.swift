@@ -1,7 +1,12 @@
 import MZCore
+#if os(macOS)
+import AppKit
+import ZeroKitMac
+#else
 import UIKit
-import ZeroKitCore
 import ZeroKitIOS
+#endif
+import ZeroKitCore
 
 enum Sprites {
     static var avatars: [String: Avatar] = [:]
@@ -115,11 +120,11 @@ final class HomeScreen: CanvasPage {
         tabs = name.map { ["/s/\($0)", "/s/\($0)?show=new", "/s/\($0)?show=comments", "/communities"] } ?? ["/", "/new", "/comments", "/communities"]
         selectedTab = tabs.firstIndex(of: path) ?? (path == "/following" ? 3 : nil)
         isAccount = if case .member(let account) = Session.shared.state { base == "/u/" + account.name } else { false }
-        contentHeight = Pen.toolbarHeight(community: name != nil, tabs: !path.hasPrefix("/u/") || isAccount)
+        contentHeight = Pen.toolbarHeight(zoom, community: name != nil, tabs: !path.hasPrefix("/u/") || isAccount)
         atlas.tracking[.semibold] = StoryRow.titleTracking
     }
 
-    private var toolbarHeight: CGFloat { search?.height ?? Pen.toolbarHeight(community: community != nil, tabs: !isProfile || isAccount) }
+    private var toolbarHeight: CGFloat { search?.height ?? Pen.toolbarHeight(zoom, community: community != nil, tabs: !isProfile || isAccount) }
     private var isProfile: Bool { path.hasPrefix("/u/") }
     private var headerHeight: CGFloat { toolbarHeight + (profile?.height ?? 0) }
     private var show: String? { URLComponents(string: path)?.queryItems?.first { $0.name == "show" }?.value }
@@ -384,7 +389,7 @@ final class HomeScreen: CanvasPage {
             reply.field.isHidden = true
             return replyHeight = 0
         }
-        let width = c.right - c.contentX
+        let width = c.measure
         replyHeight = reply.height(width, c.zoom) + 12
         guard scrollView.window != nil else { return }
         host(reply)
@@ -392,7 +397,7 @@ final class HomeScreen: CanvasPage {
     }
 
     var typing: (field: any FormField, bottom: CGFloat)? {
-        guard let reply, reply.field.isFirstResponder, case let width = reply.field.frame.width else { return nil }
+        guard let reply, reply.field.hasFocus, case let width = reply.field.frame.width else { return nil }
         return (reply.field, reply.field.frame.minY + reply.height(width, zoom) - reply.layout(width, zoom).field.minY)
     }
 
@@ -403,7 +408,7 @@ final class HomeScreen: CanvasPage {
             reply = Composer(root: root, parent: comment.id)
         }
         placeForm()
-        reply?.field.becomeFirstResponder()
+        reply?.field.focus()
     }
 
     func closeReply() {
@@ -508,7 +513,7 @@ final class HomeScreen: CanvasPage {
         guard let i = index(id, "row"), rows.indices.contains(i), case .comment(let c) = rows[i].row.body, !c.body.codes.isEmpty else { return nil }
         let y = inset + push + rowTop(i) + rows[i].row.commentTop + c.headingHeight + CommentLayout.gap
         return Selectable(frame: CGRect(x: 0, y: y, width: scrollView.bounds.width, height: c.bodyHeight), ink: c.body, shifts: shifts(id, c.body),
-                          text: { ThreadLayout.text(c.comment.markdown, story: false, x: c.contentX, width: c.right - c.contentX, zoom: c.zoom) })
+                          text: { ThreadLayout.text(c.comment.markdown, story: false, x: c.contentX, width: c.measure, zoom: c.zoom) })
     }
 
     func browsed(_ id: String) {
@@ -526,12 +531,12 @@ final class HomeScreen: CanvasPage {
             case "help": reply.toggleHelp()
             case "cancel": closeReply()
             case "policy": go(Site.privacy("comments"))
-            default: reply.field.resignFirstResponder()
+            default: reply.field.unfocus()
             }
             return
         }
         if let field = typing?.field {
-            field.resignFirstResponder()
+            field.unfocus()
             if parts.first == "row" { return }
         }
         let shown = tip?.key ?? picking
@@ -763,7 +768,7 @@ final class HomeScreen: CanvasPage {
             pen.text(message, x: (width - w) / 2, middle: rect.midY, .monoMedium, size, pen.theme.muted)
         }
         if ctx.pagePt == nil, !isProfile, search?.isOpen != false {
-            pen.dropdowns(width: width, tabs: chromeTop + 40 + (community == nil ? 0 : Banner.closed) + details, height: viewportPt.height, zoom: zoom, path: path)
+            pen.dropdowns(width: width, tabs: chromeTop + (zoom.isWide ? 0 : 40 + (community == nil ? 0 : Banner.closed) + details), height: viewportPt.height, zoom: zoom, path: path)
         }
     }
 
@@ -816,7 +821,7 @@ final class HomeScreen: CanvasPage {
         pen.fill(CGRect(x: 0, y: y, width: width, height: header.height - 1), theme.tint)
         if header.profile != nil { pen.fill(CGRect(x: 0, y: y + header.bar, width: width, height: 1), theme.line) }
         pen.fill(CGRect(x: 0, y: y + header.height - 1, width: width, height: 1), theme.line)
-        if let avatar = header.avatar { pen.image(avatar, header.side, at: CGPoint(x: 14 + header.side / 2, y: y + 17 + header.side / 2)) }
+        if let avatar = header.avatar { pen.image(avatar, header.side, at: CGPoint(x: zoom.edge + header.side / 2, y: y + 17 + header.side / 2)) }
         pen.ink(header.ink, dy: y)
         if let coin = header.coin { pen.image("coin", zoom.icon(16), at: CGPoint(x: coin.x, y: y + coin.y)) }
         if let external = header.external { pen.icon(.external, zoom.icon(16), at: CGPoint(x: external.x, y: y + external.y), theme.active) }
@@ -839,7 +844,7 @@ final class HomeScreen: CanvasPage {
 
     private func draw(_ c: CommentLayout, _ row: FeedRow, _ i: Int, _ pen: Pen, _ width: CGFloat, _ y: CGFloat) {
         let extra = i == replyRow ? replyHeight : 0
-        if let reply, extra > 0 { reply.draw(pen, x: c.contentX, y: y + row.commentTop + c.height(collapsed: false) + 12, width: c.right - c.contentX, zoom: c.zoom) }
+        if let reply, extra > 0 { reply.draw(pen, x: c.contentX, y: y + row.commentTop + c.height(collapsed: false) + 12, width: c.measure, zoom: c.zoom) }
         if row.place.isLast { pen.fill(CGRect(x: 0, y: y + row.height + extra - 1, width: width, height: 1), pen.theme.line) }
         if row.place.isFirst {
             let top = y + row.commentTop
@@ -875,7 +880,7 @@ final class HomeScreen: CanvasPage {
         }
         pen.fill(CGRect(x: 0, y: y + row.height - 1, width: width, height: 1), theme.line)
 
-        pen.votes(row.score, row.story.ballot, zoom, x: zoom.icon(21), top: y + zoom.icon(22), step: 24, id: id)
+        pen.votes(row.score, row.story.ballot, zoom, x: row.votes, top: y + zoom.icon(22), step: 24, id: id)
 
         if let badge = row.moderator { pen.fill(badge.offsetBy(dx: 0, dy: y), theme.active) }
         for text in row.texts {
@@ -896,6 +901,11 @@ final class HomeScreen: CanvasPage {
             return
         }
         let middle = y + (row.height - 1) / 2
+        if zoom.isWide {
+            pen.icon(.bubble, zoom.icon(18), at: CGPoint(x: width - zoom.icon(119), y: middle), theme.muted)
+            pen.text(row.comments, x: width - zoom.icon(103), middle: middle, .monoMedium, zoom.icon(14), theme.muted)
+            return pen.bookmark(row.story.isSaved, zoom.icon(17), at: CGPoint(x: width - zoom.icon(31), y: middle), width: zoom.icon(40), height: zoom.icon(44), id: id)
+        }
         pen.icon(.bubble, zoom.icon(16), at: CGPoint(x: width - zoom.icon(63.5), y: middle - zoom.icon(7)), theme.muted)
         pen.centered(row.comments, x: width - zoom.icon(63.5), middle: middle + zoom.icon(9), zoom.icon(12), theme.muted)
         pen.bookmark(row.story.isSaved, zoom.icon(16), at: CGPoint(x: width - zoom.icon(19), y: middle - zoom.icon(7)), width: zoom.icon(38), height: zoom.icon(44), id: id)
@@ -998,7 +1008,7 @@ struct Toolbar {
 }
 
 extension Pen {
-    func account(_ account: Account, width: CGFloat, tools: CGFloat, y: CGFloat, opens: Bool = true) {
+    @discardableResult func account(_ account: Account, width: CGFloat, tools: CGFloat, y: CGFloat, opens: Bool = true) -> CGFloat {
         let balance = String(account.balance), middle = y + 19.5
         image("coin", 16, at: CGPoint(x: width - 21, y: middle))
         var x = width - 33 - ctx.atlas.measureWidth(text: balance, role: .monoMedium, sizePt: 13)
@@ -1014,9 +1024,11 @@ extension Pen {
             image(key, 28, at: CGPoint(x: x + 14, y: middle))
         }
         hit("account", CGRect(x: x - 6, y: y, width: width - x + 6, height: 39), role: opens ? .button : .staticText, label: account.name, value: "\(balance) streetcred", isInteractive: opens, radius: 0, tint: Theme.nightText)
+        return x - 6
     }
 
-    static func toolbarHeight(community: Bool, tabs: Bool = true) -> CGFloat { (tabs ? 79 : 40) + (community ? Banner.closed : 0) }
+    /// Wide pages have one row, with the tabs beside the tools, like the site.
+    static func toolbarHeight(_ zoom: Zoom, community: Bool, tabs: Bool = true) -> CGFloat { (zoom.isWide ? 44 : tabs ? 79 : 40) + (community ? Banner.closed : 0) }
 
     /// The rect a selection underline covers at a fractional tab position.
     static func slide(_ rects: [CGRect], to position: CGFloat?) -> CGRect? {
@@ -1032,8 +1044,8 @@ extension Pen {
         var busy: Bool
     }
 
-    private func own(y: CGFloat) {
-        var x: CGFloat = 14
+    private func own(x: CGFloat, y: CGFloat) {
+        var x = x
         for (id, title) in [("account.saved", "Saved"), ("account.posts", "Your posts"), ("account.logout", "Log out")] {
             let w = ctx.atlas.measureWidth(text: title, role: .monoMedium, sizePt: 13)
             text(title, x: x, middle: y + 19.5, .monoMedium, 13, Theme.nightText)
@@ -1044,56 +1056,64 @@ extension Pen {
 
     /// While search is open, `searching` fades the page's own parts out: the banner folds away and Cancel takes over from search and Submit.
     func toolbar(width: CGFloat, y: CGFloat, zoom: Zoom, _ state: Toolbar, searching: CGFloat? = nil, highlights: Bool = true) {
-        let pen = self, atlas = ctx.atlas, rest = 1 - (searching ?? 0)
+        let pen = self, atlas = ctx.atlas, rest = 1 - (searching ?? 0), isWide = zoom.isWide, high: CGFloat = isWide ? 43 : 39, middle = y + high / 2
         let banner = state.community == nil ? 0 : Banner.closed + (state.banner?.layout?.extra ?? 0) * max(0, state.banner?.open ?? 0)
-        pen.fill(CGRect(x: 0, y: y, width: width, height: Pen.toolbarHeight(community: false, tabs: state.showsTabs) + banner * rest), Theme.night)
-        pen.fill(CGRect(x: 0, y: y + 39, width: width, height: 1), Theme.nightLine)
+        pen.fill(CGRect(x: 0, y: y, width: width, height: Pen.toolbarHeight(zoom, community: false, tabs: state.showsTabs) + banner * rest), Theme.night)
+        pen.fill(CGRect(x: 0, y: y + high, width: width, height: 1), Theme.nightLine)
 
         var idle = pen, cancel = pen
         idle.alpha *= Float(max(0, 2 * rest - 1))
         cancel.alpha *= Float(max(0, 1 - 2 * rest))
+        let menu = state.showsTabs && !Dropdown.followed.isEmpty, row = Pen.tabRow(width: width, zoom: zoom, atlas: atlas, menu: menu)
         let hasChat = state.community == nil, shift: CGFloat = hasChat ? 32 : 0
-        if hasChat {
-            idle.image("chat", 24, at: CGPoint(x: 27, y: y + 19.5))
-            if ChatPulse.isActive {
-                ctx.addRect(CGRect(x: 29, y: y + 4.5, width: 12, height: 12), radiusPt: 6, fill: Theme.night, opacity: idle.alpha, clipPt: clip, layer: .cards)
-                ctx.addRect(CGRect(x: 31, y: y + 6.5, width: 8, height: 8), radiusPt: 4, fill: Color(0x6cf4b4), opacity: idle.alpha, clipPt: clip, layer: .cards)
-            }
-            if searching == nil { pen.hit("chat", CGRect(x: 6, y: y, width: 38, height: 39), label: ChatPulse.isActive ? "Home chat, active" : "Home chat", radius: 0, tint: Theme.nightText) }
-        }
-        if searching != nil {
-            cancel.icon(.close, 16, at: CGPoint(x: 27, y: y + 19.5), Theme.sun)
-            cancel.text("Cancel", x: 43, middle: y + 19.5, .monoMedium, 13, Theme.sun)
-            pen.hit("search", CGRect(x: 6, y: y, width: 98, height: 39), label: "Cancel search", highlights: highlights, radius: 0, tint: Theme.nightText)
-        } else {
-            pen.hit("search", CGRect(x: 6 + (hasChat ? 38 : 0), y: y, width: hasChat ? 36 : 42, height: 39), label: "Search stories", radius: 0, tint: Theme.nightText)
-        }
-        idle.icon(.search, 18, at: CGPoint(x: 27 + shift, y: y + 19.5), Theme.nightText)
         let isMember = if case .guest = Session.shared.state { false } else { true }, isShort = isMember && width <= 420, submit: CGFloat = isShort ? 28 : 84.2
-        idle.fill(CGRect(x: 58 + shift, y: y + 9, width: submit, height: 25), Theme.sunShadow)
-        idle.fill(CGRect(x: 56 + shift, y: y + 7, width: submit, height: 25), Theme.sun)
-        idle.icon(.plus, 16, at: CGPoint(x: (isShort ? 70 : 69) + shift, y: y + 19.5), Theme.night)
-        if !isShort { idle.text("Submit", x: 84 + shift, middle: y + 19.5, .monoMedium, 13, Theme.night) }
-        if searching == nil {
-            pen.hit("submit", CGRect(x: 50 + shift, y: y, width: submit + 10, height: 39), label: "Submit to " + Site.scope(state.community?.name ?? ""), radius: 0, tint: Theme.nightText)
-        }
+        let extent = 56 + shift + submit + (isMember && state.showsInbox ? 38 : 12), far = isWide ? width - 10 : width
+        var end = far
         switch Session.shared.state {
         case .guest:
             let login = atlas.measureWidth(text: "Log in", role: .monoMedium, sizePt: 13)
-            pen.text("Log in", x: width - 13 - login, middle: y + 19.5, .monoMedium, 13, Theme.nightText)
-            pen.hit("login", CGRect(x: width - 26 - login, y: y, width: 26 + login, height: 39), label: "Log in", radius: 0, tint: Theme.nightText)
+            end = far - 26 - login
+            pen.text("Log in", x: end + 13, middle: middle, .monoMedium, 13, Theme.nightText)
+            pen.hit("login", CGRect(x: end, y: y, width: 26 + login, height: high), label: "Log in", radius: 0, tint: Theme.nightText)
         case .pending: break
-        case .member(let account):
-            let mail = 56 + shift + submit + 18
-            if state.showsInbox { idle.icon(.mail, 16, at: CGPoint(x: mail, y: y + 19.5), account.unread > 0 ? Theme.unread : Theme.nightText) }
-            if state.showsInbox, searching == nil {
-                pen.hit("inbox", CGRect(x: mail - 16, y: y, width: 34, height: 39), label: account.unread == 0 ? "Replies" : "\(account.unread) unread \(account.unread == 1 ? "reply" : "replies")",
+        case .member(let account): end = pen.account(account, width: far, tools: extent + (isWide ? row.end + 44 : 0), y: middle - 19.5)
+        }
+        // The tools keep their order, and sit against the account once the tabs are beside them.
+        let left = isWide ? end - extent : 0
+
+        if hasChat {
+            idle.image("chat", 24, at: CGPoint(x: left + 27, y: middle))
+            if ChatPulse.isActive {
+                ctx.addRect(CGRect(x: left + 29, y: middle - 15, width: 12, height: 12), radiusPt: 6, fill: Theme.night, opacity: idle.alpha, clipPt: clip, layer: .cards)
+                ctx.addRect(CGRect(x: left + 31, y: middle - 13, width: 8, height: 8), radiusPt: 4, fill: Color(0x6cf4b4), opacity: idle.alpha, clipPt: clip, layer: .cards)
+            }
+            if searching == nil { pen.hit("chat", CGRect(x: left + 6, y: y, width: 38, height: high), label: ChatPulse.isActive ? "Home chat, active" : "Home chat", radius: 0, tint: Theme.nightText) }
+        }
+        if searching != nil {
+            cancel.icon(.close, 16, at: CGPoint(x: left + 27, y: middle), Theme.sun)
+            cancel.text("Cancel", x: left + 43, middle: middle, .monoMedium, 13, Theme.sun)
+            pen.hit("search", CGRect(x: left + 6, y: y, width: 98, height: high), label: "Cancel search", highlights: highlights, radius: 0, tint: Theme.nightText)
+        } else {
+            pen.hit("search", CGRect(x: left + 6 + (hasChat ? 38 : 0), y: y, width: hasChat ? 36 : 42, height: high), label: "Search stories", radius: 0, tint: Theme.nightText)
+        }
+        idle.icon(.search, 18, at: CGPoint(x: left + 27 + shift, y: middle), Theme.nightText)
+        idle.fill(CGRect(x: left + 58 + shift, y: middle - 10.5, width: submit, height: 25), Theme.sunShadow)
+        idle.fill(CGRect(x: left + 56 + shift, y: middle - 12.5, width: submit, height: 25), Theme.sun)
+        idle.icon(.plus, 16, at: CGPoint(x: left + (isShort ? 70 : 69) + shift, y: middle), Theme.night)
+        if !isShort { idle.text("Submit", x: left + 84 + shift, middle: middle, .monoMedium, 13, Theme.night) }
+        if searching == nil {
+            pen.hit("submit", CGRect(x: left + 50 + shift, y: y, width: submit + 10, height: high), label: "Submit to " + Site.scope(state.community?.name ?? ""), radius: 0, tint: Theme.nightText)
+        }
+        if case .member(let account) = Session.shared.state, state.showsInbox {
+            let mail = left + 56 + shift + submit + 18
+            idle.icon(.mail, 16, at: CGPoint(x: mail, y: middle), account.unread > 0 ? Theme.unread : Theme.nightText)
+            if searching == nil {
+                pen.hit("inbox", CGRect(x: mail - 16, y: y, width: 34, height: high), label: account.unread == 0 ? "Replies" : "\(account.unread) unread \(account.unread == 1 ? "reply" : "replies")",
                         radius: 0, tint: Theme.nightText)
             }
-            pen.account(account, width: width, tools: mail + 20, y: y)
         }
 
-        var tabs = y + 40
+        var tabs = y + high + 1
         if let community = state.community {
             let shown = banner * rest
             var pen = pen
@@ -1104,35 +1124,38 @@ extension Pen {
             }
             tabs += shown
         }
-        if state.isAccount { return pen.own(y: tabs) }
-        guard state.showsTabs else { return }
+        if isWide { tabs = y }
+        if state.isAccount { return pen.own(x: row.x[0] + (isWide ? 0 : 1), y: isWide ? middle - 19.5 : tabs) }
+        guard state.showsTabs || isWide else { return }
 
-        let menu = !Dropdown.followed.isEmpty, row = Pen.tabRow(width: width, zoom: zoom, atlas: atlas, menu: menu), size = row.size, gap = row.gap
+        let size = row.size, gap = row.gap, line = tabs + high / 2
         var lines: [CGRect] = []
         for (i, tab) in Pen.tabTitles.enumerated() {
             let x = row.x[i], w = row.width[i], lit = Float(max(0, 1 - abs((state.selected ?? -9) - CGFloat(i))) * rest)
             let isOpen = menu && i == 3 && Dropdown.open == .communities
-            if state.community != nil, rest > 0, i == 3 { pen.fill(CGRect(x: x - gap / 2, y: tabs + 12.5, width: 1, height: 14), Theme.night + (Theme.tabDivider - Theme.night) * Float(rest)) }
-            pen.text(tab, x: x, middle: tabs + 19.5, .monoMedium, size, isOpen ? Color(0xffffff) : Theme.nightText + (Theme.sun - Theme.nightText) * lit)
-            let rect = CGRect(x: x - gap / 2, y: tabs, width: w + gap, height: 39), isSelected = searching == nil && state.selected.map { Int($0.rounded()) } == i
+            if state.community != nil, rest > 0, i == 3 { pen.fill(CGRect(x: x - gap / 2, y: line - 7, width: 1, height: 14), Theme.night + (Theme.tabDivider - Theme.night) * Float(rest)) }
+            pen.text(tab, x: x, middle: line, .monoMedium, size, isOpen ? Color(0xffffff) : Theme.nightText + (Theme.sun - Theme.nightText) * lit)
+            let rect = CGRect(x: x - gap / 2, y: tabs, width: w + gap, height: high), isSelected = searching == nil && state.selected.map { Int($0.rounded()) } == i
             if menu, i == 3 {
                 let chevron = 16 * size / 13
-                pen.icon(isOpen ? .chevronUp : .chevron, chevron, at: CGPoint(x: x + w - chevron / 2 + 3 * size / 13, y: tabs + 19.5), Dropdown.chevron)
+                pen.icon(isOpen ? .chevronUp : .chevron, chevron, at: CGPoint(x: x + w - chevron / 2 + 3 * size / 13, y: line), Dropdown.chevron)
                 pen.hit("dropdown.communities", rect, role: .popUpButton, label: tab, value: isOpen ? "expanded" : "collapsed", radius: 0, tint: Theme.nightText, isSelected: isSelected)
             } else {
-                pen.hit("tab.\(i)", rect, role: .tab, label: tab, radius: 0, tint: Theme.nightText, isSelected: isSelected)
+                pen.hit(state.showsTabs ? "tab.\(i)" : "nav.\(i)", rect, role: .tab, label: tab, radius: 0, tint: Theme.nightText, isSelected: isSelected)
             }
-            lines.append(CGRect(x: x, y: tabs + 36, width: w, height: 3))
+            lines.append(CGRect(x: x, y: tabs + high - 3, width: w, height: 3))
         }
+        guard state.showsTabs else { return }
         if let line = Pen.slide(lines, to: state.selected), rest > 0 {
             var pen = pen
             pen.alpha *= Float(rest)
             pen.fill(line, Theme.sun)
         }
 
-        let mode = Appearance.current, isOpen = Dropdown.open == .theme, light = theme.paper == Theme.light.paper
-        pen.icon(light ? .sun : .moon, 18, at: CGPoint(x: width - 22, y: tabs + 19.5), isOpen ? Theme.sun : Theme.nightText)
-        pen.hit("dropdown.theme", CGRect(x: width - 42, y: tabs, width: 40, height: 39), role: .popUpButton,
+        let mode = Appearance.current, isOpen = Dropdown.open == .theme, light = theme.paper == Theme.light.paper, x = isWide ? left - 14 : width - 22
+        Dropdown.theme = x
+        pen.icon(light ? .sun : .moon, 18, at: CGPoint(x: x, y: line), isOpen ? Theme.sun : Theme.nightText)
+        pen.hit("dropdown.theme", CGRect(x: x - 20, y: tabs, width: 40, height: high), role: .popUpButton,
                 label: "Theme: " + mode.title + (mode == .system ? light ? " (light)" : " (dark)" : ""), value: isOpen ? "expanded" : "collapsed", radius: 0, tint: Theme.nightText)
     }
 }

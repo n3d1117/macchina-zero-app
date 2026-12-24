@@ -1,6 +1,11 @@
 import MZCore
+#if os(macOS)
+import AppKit
+import ZeroKitMac
+#else
 import UIKit
 import ZeroKitIOS
+#endif
 
 final class ThreadViewController: CanvasViewController {
     private var story: Story
@@ -39,10 +44,6 @@ final class ThreadViewController: CanvasViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: ThreadViewController, _) in
-            self.screen?.resize(Zoom(self.traitCollection))
-            self.refit()
-        }
     }
 
     override func viewIsAppearing(_ animated: Bool) {
@@ -59,7 +60,7 @@ final class ThreadViewController: CanvasViewController {
 
     private func start(like other: ThreadScreen? = nil) {
         guard screen == nil else { return }
-        let screen = ThreadScreen(story: story, newest: newest, like: other, atlas: canvas.renderContext.atlas, scale: traitCollection.displayScale, zoom: Zoom(traitCollection), width: view.bounds.width, scrollView: scrollView)
+        let screen = ThreadScreen(story: story, newest: newest, like: other, atlas: canvas.renderContext.atlas, scale: traitCollection.displayScale, zoom: fit, scrollView: scrollView)
         screen.perform = { [weak self] action in
             switch action {
             case .open(let url): self?.open(url)
@@ -160,12 +161,13 @@ final class ThreadViewController: CanvasViewController {
 
     private func relayout(_ comments: [Comment]) {
         guard let screen, !comments.isEmpty else { return }
-        var layout = ThreadLayout(width: view.bounds.width, scale: traitCollection.displayScale, zoom: screen.zoom, now: Int(Date().timeIntervalSince1970))
+        var layout = ThreadLayout(width: screen.zoom.width, scale: traitCollection.displayScale, zoom: screen.zoom, now: Int(Date().timeIntervalSince1970))
         layout.names = screen.names()
         layout.target = screen.current
         Task {
-            let (_, rows) = await Self.refit(ThreadScreen.Stale(body: nil, comments: comments, names: layout.names), layout)
+            let (_, _, rows) = await Self.refit(ThreadScreen.Stale(body: nil, comments: comments, names: layout.names), layout)
             screen.replace(body: nil, comments: rows)
+            refit()
             canvas.requestRender()
         }
     }
@@ -189,23 +191,31 @@ final class ThreadViewController: CanvasViewController {
         slide(to: newest ? 1 : 0)
     }
 
+    override func resized() {
+        screen?.resize(fit)
+        refit()
+    }
+
     private func refit() {
         if let screen, let banner = screen.banner, banner.zoom != screen.zoom {
             let zoom = screen.zoom
             Task {
-                screen.banner = await Self.banner(banner.info, width: banner.width, zoom: zoom)
+                let banner = await Self.banner(banner.info, width: zoom.width, zoom: zoom)
+                guard screen.zoom == zoom else { return }
+                screen.banner = banner
                 canvas.requestRender()
             }
         }
         guard refitting == nil, screen?.stale() != nil else { return }
-        let width = view.bounds.width, scale = traitCollection.displayScale, now = Int(Date().timeIntervalSince1970)
+        let scale = traitCollection.displayScale, now = Int(Date().timeIntervalSince1970)
         refitting = Task { [weak self] in
             while let screen = self?.screen, let stale = screen.stale() {
-                var layout = ThreadLayout(width: width, scale: scale, zoom: screen.zoom, now: now)
+                var layout = ThreadLayout(width: screen.zoom.width, scale: scale, zoom: screen.zoom, now: now)
                 layout.names = stale.names
                 layout.target = screen.current
-                let (body, comments) = await Self.refit(stale, layout)
+                let (lead, body, comments) = await Self.refit(stale, layout)
                 if Task.isCancelled { return }
+                if let lead, screen.stale()?.lead == lead.story { screen.replace(lead: lead) }
                 screen.replace(body: body, comments: comments)
             }
             self?.refitting = nil
@@ -222,12 +232,13 @@ final class ThreadViewController: CanvasViewController {
     override func apply(_ id: Int, _ result: VoteResult) {
         guard let screen else { return }
         let revised = screen.revised(id, result)
-        let width = view.bounds.width, scale = traitCollection.displayScale, zoom = screen.zoom, now = Int(Date().timeIntervalSince1970)
+        let zoom = screen.zoom, width = zoom.width, scale = traitCollection.displayScale, now = Int(Date().timeIntervalSince1970)
         if let story = revised.story {
             self.story = story
             Task {
                 let row = await Self.lead(story, width: width, scale: scale, zoom: zoom, now: now)
                 screen.replace(lead: row)
+                refit()
                 canvas.requestRender()
             }
         }
@@ -236,8 +247,9 @@ final class ThreadViewController: CanvasViewController {
             layout.names = revised.names
             layout.target = screen.current
             Task {
-                let (_, rows) = await Self.refit(ThreadScreen.Stale(body: nil, comments: [comment], names: revised.names), layout)
+                let (_, _, rows) = await Self.refit(ThreadScreen.Stale(body: nil, comments: [comment], names: revised.names), layout)
                 screen.replace(body: nil, comments: rows)
+                refit()
                 canvas.requestRender()
             }
         }
@@ -249,9 +261,10 @@ final class ThreadViewController: CanvasViewController {
 
     @concurrent private static func banner(_ info: CommunityInfo, width: CGFloat, zoom: Zoom) async -> Banner { Banner(info, width: width, zoom: zoom) }
 
-    @concurrent private static func refit(_ stale: ThreadScreen.Stale, _ layout: ThreadLayout) async -> (LeadBody?, [CommentLayout]) {
+    @concurrent private static func refit(_ stale: ThreadScreen.Stale, _ layout: ThreadLayout) async -> (StoryRow?, LeadBody?, [CommentLayout]) {
         var layout = layout
-        return (stale.body.map(layout.body), layout.comments(stale.comments))
+        let lead = stale.lead.map { StoryRow($0, width: layout.width, scale: layout.scale, zoom: layout.zoom, now: layout.now, lead: true) }
+        return (lead, stale.body.map(layout.body), layout.comments(stale.comments))
     }
 
     private func load() {
@@ -260,7 +273,7 @@ final class ThreadViewController: CanvasViewController {
         refitting?.cancel()
         refitting = nil
         let (stream, continuation) = AsyncStream.makeStream(of: ThreadBatch.self)
-        let id = story.id, newest = newest, width = view.bounds.width, scale = traitCollection.displayScale, zoom = Zoom(traitCollection), now = Int(Date().timeIntervalSince1970), epoch = Session.shared.epoch, target = screen?.current
+        let id = story.id, newest = newest, zoom = fit, width = zoom.width, scale = traitCollection.displayScale, now = Int(Date().timeIntervalSince1970), epoch = Session.shared.epoch, target = screen?.current
         producer = Task.detached { await Self.produce(target: target, id: id, newest: newest, width: width, scale: scale, zoom: zoom, now: now, epoch: epoch, into: continuation) }
         consumer = Task { [weak self] in
             defer { self?.acknowledge() }
@@ -272,6 +285,7 @@ final class ThreadViewController: CanvasViewController {
                 canvas.requestRender()
             }
         }
+        refit()
     }
 
     private func receive(_ batch: ThreadBatch, _ screen: ThreadScreen) {
@@ -283,7 +297,7 @@ final class ThreadViewController: CanvasViewController {
     /// Fetches the whole thread first, so the old one stays up until the new one is in hand.
     override func refresh() async -> Bool {
         let (stream, continuation) = AsyncStream.makeStream(of: ThreadBatch.self)
-        let id = story.id, newest = newest, width = view.bounds.width, scale = traitCollection.displayScale, zoom = Zoom(traitCollection), now = Int(Date().timeIntervalSince1970), epoch = Session.shared.epoch, target = screen?.current
+        let id = story.id, newest = newest, zoom = fit, width = zoom.width, scale = traitCollection.displayScale, now = Int(Date().timeIntervalSince1970), epoch = Session.shared.epoch, target = screen?.current
         Task.detached { await Self.produce(target: target, id: id, newest: newest, width: width, scale: scale, zoom: zoom, now: now, epoch: epoch, into: continuation) }
         var batches: [ThreadBatch] = []
         for await batch in stream { batches.append(batch) }

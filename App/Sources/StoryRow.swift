@@ -1,5 +1,9 @@
 import CoreText
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import MZCore
 import ZeroKitCore
 
@@ -72,7 +76,8 @@ nonisolated struct StoryRow {
     let label: String
     private(set) var height: CGFloat = 0
 
-    var left: CGFloat { zoom.icon(43) }
+    var left: CGFloat { zoom.icon(zoom.isWide ? 57 : 43) }
+    var votes: CGFloat { zoom.icon(zoom.isWide ? 37 : 21) }
     var badgeSize: CGSize { CGSize(width: zoom(70.5), height: zoom(18.4)) }
 
     init(_ story: Story, width: CGFloat, scale: CGFloat, zoom: Zoom, now: Int, lead: Bool = false) {
@@ -87,8 +92,8 @@ nonisolated struct StoryRow {
         comments = String(story.commentCount)
         avatar = story.author.avatar.map { "avatar\($0.hashValue)" }
         portrait = story.author.avatar.map { ($0, PixelArt.avatar($0, size: zoom.icon(30), scale: scale)) }
-        let room = width - left - (zoom.isStacked ? 14 : zoom.icon(lead ? 80 : 90))
-        let bottom = title(story, room: room, size: zoom(lead ? 17 : 15), top: lead ? 20 : 10)
+        let room = width - left - (zoom.isStacked ? 14 : zoom.icon(zoom.isWide ? lead ? 114 : 134 : lead ? 80 : 90))
+        let bottom = title(story, room: room, size: zoom(zoom.isWide ? lead ? 20 : 16 : lead ? 17 : 15), top: lead ? 20 : 10)
         var end = meta(story, top: bottom + 5, room: room, now: now)
         if zoom.isStacked {
             footer = end + zoom.icon(22)
@@ -116,7 +121,7 @@ nonisolated struct StoryRow {
         while start < string.length {
             let count = max(1, CTTypesetterSuggestLineBreak(typesetter, start, Double(room - indent)))
             let line = NSRange(location: start, length: count)
-            let baseline = top + (size == zoom(15) ? zoom(1.28) : (step - CTFontGetAscent(font) - CTFontGetDescent(font)) / 2) + CTFontGetAscent(font)
+            let baseline = top + (!zoom.isWide && size == zoom(15) ? zoom(1.28) : (step - CTFontGetAscent(font) - CTFontGetDescent(font)) / 2) + CTFontGetAscent(font)
             let heading = NSIntersectionRange(line, NSRange(location: 0, length: split))
             if heading.length > 0 {
                 texts.append(Text(string: string.mutableString.substring(with: heading), x: left + indent, baseline: baseline, role: .semibold, size: size, tone: .ink))

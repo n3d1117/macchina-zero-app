@@ -1,7 +1,12 @@
 import MZCore
+#if os(macOS)
+import AppKit
+import ZeroKitMac
+#else
 import UIKit
-import ZeroKitCore
 import ZeroKitIOS
+#endif
+import ZeroKitCore
 
 final class ThreadScreen: CanvasPage {
     enum Action {
@@ -54,7 +59,7 @@ final class ThreadScreen: CanvasPage {
     private let scrollView: UIScrollView
     private let atlas: GlyphAtlas
     private let scale: Float
-    private let width: CGFloat
+    private var width: CGFloat { zoom.width }
     private(set) var zoom: Zoom
     private var lead: StoryRow
     private var body: LeadBody?
@@ -96,9 +101,8 @@ final class ThreadScreen: CanvasPage {
     private static let foldDuration: CFTimeInterval = 0.24
 
     /// A sibling order takes the other's laid-out lead, so opening it mid-swipe lays out no text and puts its comments at the same height.
-    init(story: Story, newest: Bool, like other: ThreadScreen?, atlas: GlyphAtlas, scale: CGFloat, zoom: Zoom, width: CGFloat, scrollView: UIScrollView) {
+    init(story: Story, newest: Bool, like other: ThreadScreen?, atlas: GlyphAtlas, scale: CGFloat, zoom: Zoom, scrollView: UIScrollView) {
         self.newest = newest
-        self.width = width
         self.zoom = zoom
         self.scrollView = scrollView
         self.atlas = atlas
@@ -109,12 +113,12 @@ final class ThreadScreen: CanvasPage {
         isSubscribed = other?.isSubscribed
         composer = other?.composer ?? Composer(root: story.id, parent: story.id)
         duplicate = other?.duplicate
-        if let other, other.zoom == zoom, other.width == width {
+        if let other, other.zoom == zoom {
             lead = other.lead
             body = other.body ?? other.incomingBody
             count = other.count
         } else {
-            lead = StoryRow(story, width: width, scale: scale, zoom: zoom, now: Int(Date().timeIntervalSince1970), lead: true)
+            lead = StoryRow(story, width: zoom.width, scale: scale, zoom: zoom, now: Int(Date().timeIntervalSince1970), lead: true)
             count = story.commentCount
         }
         Sprites.keep(lead.avatar, lead.portrait)
@@ -165,7 +169,6 @@ final class ThreadScreen: CanvasPage {
         let offset = scrollView.contentOffset.y, before = commentsTop
         self.zoom = zoom
         shifts = [:]
-        lead = StoryRow(lead.story, width: width, scale: CGFloat(scale), zoom: zoom, now: Int(Date().timeIntervalSince1970), lead: true)
         relayout()
         if offset > 0, offset < before { scrollView.contentOffset.y = offset / before * commentsTop }
     }
@@ -175,11 +178,13 @@ final class ThreadScreen: CanvasPage {
         case .lead(let row): row.zoom == zoom
         case .body(let body, _): body.zoom == zoom
         case .comments(let list): list.first.map { $0.zoom == zoom } ?? true
-        case .discussion, .banner, .done, .failed: true
+        case .banner(let banner): banner.zoom == zoom
+        case .discussion, .done, .failed: true
         }
     }
 
     struct Stale {
+        var lead: Story?
         var body: String?
         var comments: [Comment]
         var names: [Int: String]
@@ -188,9 +193,10 @@ final class ThreadScreen: CanvasPage {
     func stale() -> Stale? {
         let all = rows + incoming, old = all.filter { $0.zoom != zoom }.map(\.comment)
         let text = (incomingBody ?? body).flatMap { $0.zoom == zoom ? nil : $0.markdown }
-        guard text != nil || !old.isEmpty else { return nil }
+        let story = lead.zoom == zoom ? nil : lead.story
+        guard story != nil || text != nil || !old.isEmpty else { return nil }
         let names = Dictionary(all.compactMap { row in row.live ? row.comment.author.map { (row.id, $0.name) } : nil }, uniquingKeysWith: { $1 })
-        return Stale(body: text, comments: old, names: names)
+        return Stale(lead: story, body: text, comments: old, names: names)
     }
 
     func replace(body fresh: LeadBody?, comments: [CommentLayout]) {
@@ -247,7 +253,7 @@ final class ThreadScreen: CanvasPage {
     // MARK: Geometry
 
     private var head: CGFloat { noticeTop + (notice?.height ?? 0) }
-    private var noticeTop: CGFloat { Pen.toolbarHeight(community: community != nil, tabs: false) }
+    private var noticeTop: CGFloat { Pen.toolbarHeight(zoom, community: community != nil, tabs: false) }
 
     /// The site's answer to a link it already has, with the text the member meant to publish.
     private(set) var duplicate: Duplicate?
@@ -301,10 +307,13 @@ final class ThreadScreen: CanvasPage {
     private var commentsTop: CGFloat { composeTop + composeHeight }
     private var isGuest: Bool { if case .guest = Session.shared.state { true } else { false } }
 
+    private var formX: CGFloat { LeadBody.x(zoom) }
+    private var formWidth: CGFloat { LeadBody.measure(width, zoom) }
+
     private var composeHeight: CGFloat {
         if isClosed { return zoom(21) + 29 }
         if isGuest { return zoom(16) * 1.45 * 3 + 20 + 8 + zoom(21) + 29 }
-        return (composer?.height(width - 28, zoom) ?? 0) + 29
+        return (composer?.height(formWidth, zoom) ?? 0) + 29
     }
 
     private func end(_ i: Int) -> Int { min(ends[i], rows.count) }
@@ -320,7 +329,7 @@ final class ThreadScreen: CanvasPage {
 
     private func replyHeight(_ i: Int) -> CGFloat {
         guard let reply, reply.parent == rows[i].id, rows[i].live else { return 0 }
-        return 12 + reply.height(rows[i].right - rows[i].contentX, zoom)
+        return 12 + reply.height(rows[i].measure, zoom)
     }
 
     /// Forms change height as their text grows, so what follows moves along without the page scrolling.
@@ -331,14 +340,14 @@ final class ThreadScreen: CanvasPage {
     private func placeForms() {
         guard scrollView.window != nil else { return }
         if let composer {
-            let pager = scrollView.superview as? Pager, slid = pager.map { $0.contentOffset.x - CGFloat($0.index) * width } ?? 0
+            let pager = scrollView.superview as? Pager, slid = pager.map { ($0.position - CGFloat($0.index)) * width } ?? 0
             host(composer)
-            composer.place(at: CGPoint(x: 14 + slid, y: safeArea.top + push + composeTop + 14), width: width - 28, zoom: zoom, isHidden: isClosed || isGuest)
+            composer.place(at: CGPoint(x: formX + slid, y: safeArea.top + push + composeTop + 14), width: formWidth, zoom: zoom, isHidden: isClosed || isGuest)
         }
         guard let reply else { return }
         host(reply)
         if let i = replyRow, fold == nil, !collapsed[i], let k = index(of: i) {
-            reply.place(at: CGPoint(x: rows[i].contentX, y: safeArea.top + push + tops[k] + gap(i) + rows[i].height(collapsed: false) + 12), width: rows[i].right - rows[i].contentX, zoom: zoom, isHidden: false)
+            reply.place(at: CGPoint(x: rows[i].contentX, y: safeArea.top + push + tops[k] + gap(i) + rows[i].height(collapsed: false) + 12), width: rows[i].measure, zoom: zoom, isHidden: false)
         } else {
             reply.place(at: .zero, width: 0, zoom: zoom, isHidden: true)
         }
@@ -346,8 +355,8 @@ final class ThreadScreen: CanvasPage {
 
     /// The form being typed in, and where it ends in the scroll view.
     var typing: (field: any FormField, bottom: CGFloat)? {
-        if let composer, composer.field.isFirstResponder { return (composer.field, safeArea.top + push + commentsTop - 15) }
-        guard let reply, reply.field.isFirstResponder else { return nil }
+        if let composer, composer.field.hasFocus { return (composer.field, safeArea.top + push + commentsTop - 15) }
+        guard let reply, reply.field.hasFocus else { return nil }
         return (reply.field, reply.field.frame.minY + reply.height(reply.field.frame.width, zoom) - reply.layout(reply.field.frame.width, zoom).field.minY)
     }
 
@@ -358,7 +367,7 @@ final class ThreadScreen: CanvasPage {
         }
         relayout()
         placeForms()
-        reply?.field.becomeFirstResponder()
+        reply?.field.focus()
     }
 
     func closeReply() {
@@ -644,10 +653,10 @@ final class ThreadScreen: CanvasPage {
             notice.layout.draw(pen, y: rect.minY)
         }
         let zoom = row.zoom, left = row.left
-        pen.votes(row.score, row.story.ballot, zoom, x: zoom.icon(21), top: y + zoom.icon(32), step: 24, id: "lead")
-        let actions = y + (row.footer ?? 20 + zoom(17) * 1.35 / 2)
-        pen.bookmark(row.story.isSaved, zoom.icon(19), at: CGPoint(x: row.footer == nil ? width - zoom.icon(58) : left + zoom.icon(9), y: actions), width: zoom.icon(34), height: zoom.icon(40), id: "lead")
-        pen.share(zoom.icon(19), at: CGPoint(x: row.footer == nil ? width - zoom.icon(24) : left + zoom.icon(43), y: actions), width: zoom.icon(34), height: zoom.icon(40), id: "lead")
+        pen.votes(row.score, row.story.ballot, zoom, x: row.votes, top: y + zoom.icon(32), step: 24, id: "lead")
+        let actions = y + (row.footer ?? 20 + zoom(zoom.isWide ? 20 : 17) * 1.35 / 2), side: CGFloat = zoom.isWide ? 18 : 0
+        pen.bookmark(row.story.isSaved, zoom.icon(19), at: CGPoint(x: row.footer == nil ? width - zoom.icon(58 + side) : left + zoom.icon(9), y: actions), width: zoom.icon(34), height: zoom.icon(40), id: "lead")
+        pen.share(zoom.icon(19), at: CGPoint(x: row.footer == nil ? width - zoom.icon(24 + side) : left + zoom.icon(43), y: actions), width: zoom.icon(34), height: zoom.icon(40), id: "lead")
         if let badge = row.moderator { pen.fill(badge.offsetBy(dx: 0, dy: y), theme.active) }
         for text in row.texts { pen.text(text.string, x: text.x, baseline: y + text.baseline, text.role, text.size, theme.color(text.tone)) }
         if let avatar = row.avatar { pen.image(avatar, zoom.icon(30), at: CGPoint(x: row.avatarCenter.x, y: y + row.avatarCenter.y)) }
@@ -662,11 +671,11 @@ final class ThreadScreen: CanvasPage {
         pen.changes("lead", edit: row.edit, anonymize: row.anonymize, delete: row.delete, report: row.report, isStory: true, canReport: row.story.report != .sent, dy: y)
         let titles = row.texts.filter { $0.role == .semibold }
         if let url = row.story.url.flatMap(URL.init(string:)), let last = titles.last {
-            let rect = CGRect(x: left, y: y + 10, width: width - left - (zoom.isStacked ? 14 : zoom.icon(80)), height: last.baseline + zoom(8) - 10)
+            let rect = CGRect(x: left, y: y + 10, width: width - left - (zoom.isStacked ? 14 : zoom.icon(zoom.isWide ? 114 : 80)), height: last.baseline + zoom(8) - 10)
             pen.hit("story", rect, role: .link, label: row.label)
             links["story"] = url
         } else {
-            pen.hit("story", CGRect(x: left, y: y + 10, width: width - left - (zoom.isStacked ? 14 : zoom.icon(80)), height: (titles.last?.baseline ?? 20) + zoom(8) - 10),
+            pen.hit("story", CGRect(x: left, y: y + 10, width: width - left - (zoom.isStacked ? 14 : zoom.icon(zoom.isWide ? 114 : 80)), height: (titles.last?.baseline ?? 20) + zoom(8) - 10),
                     role: .heading, label: row.label, isInteractive: false)
         }
 
@@ -674,7 +683,7 @@ final class ThreadScreen: CanvasPage {
         if let body, body.height > 0 {
             let dy = y + row.height + 7
             pen.ink(body.ink, dy: dy, shifts: shifts("body.lead", body.ink))
-            pen.hit("body.lead", CGRect(x: 14, y: dy, width: width - 28, height: body.height), role: .staticText, label: body.ink.plain, isInteractive: false)
+            pen.hit("body.lead", CGRect(x: formX, y: dy, width: formWidth, height: body.height), role: .staticText, label: body.ink.plain, isInteractive: false)
             register(body.ink, prefix: "lead", dy: dy, pen)
             bar += 7 + body.height
         }
@@ -682,7 +691,7 @@ final class ThreadScreen: CanvasPage {
         pen.fill(CGRect(x: 0, y: bar, width: width, height: zoom.bar(87)), theme.tint)
         pen.fill(CGRect(x: 0, y: bar + zoom.bar(87), width: width, height: 1), theme.line)
         let heading = "\(count) \(count == 1 ? "comment" : "comments")"
-        var x: CGFloat = 14, labels: [(title: String, x: CGFloat, middle: CGFloat)] = [], lines: [CGRect] = []
+        var x = formX, labels: [(title: String, x: CGFloat, middle: CGFloat)] = [], lines: [CGRect] = []
         let size = zoom.bar(13)
         for (n, title) in ["Thread", "Newest"].enumerated() {
             let bold = atlas.measureWidth(text: title, role: .bold, sizePt: size), w = max(bold, atlas.measureWidth(text: title, role: .regular, sizePt: size))
@@ -695,11 +704,11 @@ final class ThreadScreen: CanvasPage {
         pen.tabs(labels, .bold, size, current: newest ? 1 : 0, selected: tab)
         if let line = Pen.slide(lines, to: tab) { pen.fill(line, theme.ink) }
         let follow = isGuest ? nil : isSubscribed.map { $0 ? "Unsubscribe" : "Subscribe" }, w = follow.map { atlas.measureWidth(text: $0, role: .semibold, sizePt: size) }
-        let feed = zoom.icon(16) + 5 + atlas.measureWidth(text: "RSS", role: .monoMedium, sizePt: size), edge = width - 14
-        let wide = atlas.measureWidth(text: heading, role: .bold, sizePt: zoom.bar(22)), room = edge - 28 - (w.map { $0 + 14 } ?? 0)
+        let feed = zoom.icon(16) + 5 + atlas.measureWidth(text: "RSS", role: .monoMedium, sizePt: size), edge = width - zoom.edge
+        let wide = atlas.measureWidth(text: heading, role: .bold, sizePt: zoom.bar(22)), room = edge - formX - 14 - (w.map { $0 + 14 } ?? 0)
         // Large text leaves no room for the feed beside the count.
         let fits = wide + feed <= room, middle = bar + zoom.bar(fits ? 28 : 61)
-        pen.text(heading, x: 14, middle: bar + zoom.bar(28), .bold, zoom.bar(22) * min(1, room / wide), theme.ink)
+        pen.text(heading, x: formX, middle: bar + zoom.bar(28), .bold, zoom.bar(22) * min(1, room / wide), theme.ink)
         if let label = follow, let w {
             let x = edge - w - (fits ? feed + 14 : 0)
             pen.text(label, x: x, middle: bar + zoom.bar(28), .semibold, size, theme.active, opacity: isFollowing ? 0.65 : 1)
@@ -718,17 +727,17 @@ final class ThreadScreen: CanvasPage {
         let theme = pen.theme, height = composeHeight
         pen.fill(CGRect(x: 0, y: y + height - 1, width: width, height: 1), theme.line)
         if isClosed {
-            pen.text("This discussion is closed.", x: 14, middle: y + 14 + zoom(10.5), .regular, zoom(14), theme.ink)
+            pen.text("This discussion is closed.", x: formX, middle: y + 14 + zoom(10.5), .regular, zoom(14), theme.ink)
             pen.hit("closed", CGRect(x: 0, y: y, width: width, height: height), role: .staticText, label: "This discussion is closed.", isInteractive: false)
         } else if isGuest {
-            let box = CGRect(x: 14, y: y + 14, width: width - 28, height: zoom(16) * 1.45 * 3 + 20)
+            let box = CGRect(x: formX, y: y + 14, width: formWidth, height: zoom(16) * 1.45 * 3 + 20)
             pen.fill(box, theme.border)
             pen.fill(box.insetBy(dx: 1, dy: 1), theme.tint)
-            pen.text("Log in to comment", x: 26, middle: box.minY + 10 + zoom(16) * 0.725, .regular, zoom(16), theme.muted)
-            pen.text("Log in to comment", x: 14, middle: box.maxY + 8 + zoom(10.5), .regular, zoom(14), theme.active)
+            pen.text("Log in to comment", x: formX + 12, middle: box.minY + 10 + zoom(16) * 0.725, .regular, zoom(16), theme.muted)
+            pen.text("Log in to comment", x: formX, middle: box.maxY + 8 + zoom(10.5), .regular, zoom(14), theme.active)
             pen.hit("login", CGRect(x: 0, y: y, width: width, height: height), label: "Log in to comment")
         } else {
-            composer?.draw(pen, x: 14, y: y + 14, width: width - 28, zoom: zoom)
+            composer?.draw(pen, x: formX, y: y + 14, width: formWidth, zoom: zoom)
         }
     }
 
@@ -752,7 +761,7 @@ final class ThreadScreen: CanvasPage {
     private func draw(_ i: Int, _ pen: Pen, _ blockTop: CGFloat, part: Part) {
         let row = rows[i], zoom = row.zoom, theme = pen.theme, top = blockTop + gap(i)
         let isCollapsed = collapsed[i] && fold?.row != i || (fold?.row == i && fold!.openness < 0.5)
-        let width = row.right + 8
+        let width = self.width
         if row.id == current {
             let from = part == .body ? row.headingHeight + 4 : -4, isOpen = part != .heading && (!collapsed[i] || fold?.row == i)
             pen.fill(CGRect(x: row.rowX - 4, y: top + from, width: row.right - row.rowX + 8, height: (isOpen ? row.height(collapsed: false) : row.headingHeight) + 4 - from), theme.selected)
@@ -792,7 +801,7 @@ final class ThreadScreen: CanvasPage {
         pen.hit("body.\(i)", CGRect(x: row.contentX, y: bodyTop, width: row.right - row.contentX, height: row.bodyHeight),
                 role: .staticText, label: row.body.plain, isInteractive: false)
         register(row.body, prefix: "c\(i)", dy: bodyTop, pen)
-        if let reply, reply.parent == row.id { reply.draw(pen, x: row.contentX, y: top + row.height(collapsed: false) + 12, width: row.right - row.contentX, zoom: zoom) }
+        if let reply, reply.parent == row.id { reply.draw(pen, x: row.contentX, y: top + row.height(collapsed: false) + 12, width: row.measure, zoom: zoom) }
         guard row.live else { return }
         let reactionsTop = bodyTop + row.bodyHeight
         pen.commentFooter(row, top: reactionsTop, share: true, picking: picking == row.id, id: String(i))
@@ -835,12 +844,12 @@ final class ThreadScreen: CanvasPage {
         if id == "body.lead" {
             guard let body, body.height > 0 else { return nil }
             return Selectable(frame: CGRect(x: 0, y: safeArea.top + push + head + lead.height + 7, width: width, height: body.height), ink: body.ink, shifts: shifts(id, body.ink),
-                              text: { ThreadLayout.text(body.markdown, story: true, x: 14, width: width - 28, zoom: body.zoom) })
+                              text: { ThreadLayout.text(body.markdown, story: true, x: LeadBody.x(body.zoom), width: LeadBody.measure(width, body.zoom), zoom: body.zoom) })
         }
         guard let i = Int(id.dropFirst(5)), i < rows.count, rows[i].live, !collapsed[i], let k = index(of: i) else { return nil }
         let row = rows[i], y = safeArea.top + push + tops[k] + gap(i) + row.headingHeight + CommentLayout.gap
         return Selectable(frame: CGRect(x: 0, y: y, width: width, height: row.bodyHeight), ink: row.body, shifts: shifts(id, row.body),
-                          text: { ThreadLayout.text(row.comment.markdown, story: false, x: row.contentX, width: row.right - row.contentX, zoom: row.zoom) })
+                          text: { ThreadLayout.text(row.comment.markdown, story: false, x: row.contentX, width: row.measure, zoom: row.zoom) })
     }
 
     // MARK: Input
@@ -848,7 +857,7 @@ final class ThreadScreen: CanvasPage {
     func handleTap(id: String, pointPt: CGPoint) {
         let parts = id.split(separator: ".")
         if let field = typing?.field, !["composer", "reply"].contains(parts.first) {
-            field.resignFirstResponder()
+            field.unfocus()
             if ["fold", "comment", "body", "post", "reactions"].contains(parts.first) { return }
         }
         switch parts.first {
@@ -866,7 +875,7 @@ final class ThreadScreen: CanvasPage {
             case "cancel": return closeReply()
             case "policy": return perform(.open(Site.privacy("comments")))
             case "area":
-                typing?.field.resignFirstResponder()
+                typing?.field.unfocus()
                 return
             default: break
             }
@@ -970,7 +979,7 @@ final class ThreadScreen: CanvasPage {
     }
 
     func replace(lead row: StoryRow) {
-        guard row.id == lead.id, row.zoom == zoom else { return }
+        guard row.id == lead.id else { return }
         Sprites.keep(row.avatar, row.portrait)
         if row.height != lead.height { needsLayout = true }
         lead = row

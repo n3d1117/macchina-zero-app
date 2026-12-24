@@ -1,5 +1,10 @@
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
+#if os(iOS)
 /// Drives sideways swipes between sibling tabs. It moves no views: the canvas draws both pages, and the page under the finger swaps in once it settles.
 final class Pager: UIScrollView, UIScrollViewDelegate {
     var count = 1 { didSet { isScrollEnabled = count > 1 } }
@@ -54,7 +59,7 @@ final class Pager: UIScrollView, UIScrollViewDelegate {
         settled(min(max(0, Int(position.rounded())), count - 1))
     }
 }
-
+#endif
 /// Sibling tab pages, kept alive while any of them is on the navigation stack.
 final class Tabs {
     let paths: [String]
@@ -81,7 +86,13 @@ final class Tabs {
 
     func page(_ i: Int, from current: CanvasViewController) -> CanvasViewController? {
         guard pages.indices.contains(i) else { return nil }
-        if let page = pages[i] { return page }
+        if let page = pages[i] {
+            if page !== current, page.view.bounds.size != current.view.bounds.size {
+                page.view.frame = current.view.bounds
+                page.view.layoutIfNeeded()
+            }
+            return page
+        }
         let page = make(i)
         page.join(self, at: i)
         pages[i] = page

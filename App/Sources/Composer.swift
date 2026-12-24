@@ -1,5 +1,9 @@
 import MZCore
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import ZeroKitCore
 
 extension UIColor {
@@ -32,10 +36,12 @@ extension Pen {
     }
 }
 
+#if os(iOS)
 /// A single-line field for an access key or a code.
 final class KeyField: UITextField, UITextFieldDelegate, FormField {
     var moved: () -> Void = {}
     var submitted: () -> Void = {}
+    var edited: () -> Void = {}
     var limit = 64
 
     init(label: String, isCode: Bool = false) {
@@ -50,10 +56,12 @@ final class KeyField: UITextField, UITextFieldDelegate, FormField {
         tintColor = .theme(\.active)
         accessibilityLabel = label
         delegate = self
+        addAction(UIAction { [weak self] _ in self?.edited() }, for: .editingChanged)
     }
 
     required init?(coder: NSCoder) { fatalError() }
 
+    var label: String { accessibilityLabel ?? "" }
     var content: String { (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines) }
 
     override func textRect(forBounds bounds: CGRect) -> CGRect { bounds.insetBy(dx: 12, dy: 0) }
@@ -193,7 +201,7 @@ final class TextArea: UITextView, UITextViewDelegate, FormField {
     func textViewDidBeginEditing(_ textView: UITextView) { moved() }
     func textViewDidEndEditing(_ textView: UITextView) { edited() }
 }
-
+#endif
 /// The site's block button, with an optional streetcred price.
 struct Control {
     let id, title: String
@@ -302,8 +310,8 @@ final class Composer {
         (self.root, self.parent) = (root, parent)
         field.placeholder = Self.hint
         field.limit = Self.limit
-        field.accessibilityLabel = root == parent ? "Comment" : "Reply"
-        field.accessibilityIdentifier = root == parent ? "composer.field" : "reply.field"
+        field.name(root == parent ? "Comment" : "Reply")
+        field.identify(root == parent ? "composer.field" : "reply.field")
         field.text = Self.drafts[parent]
         field.edited = { [weak self] in
             guard let self else { return }
@@ -542,7 +550,7 @@ extension CanvasViewController {
     static var anonymousPrice: Int { 12 }
 
     func confirmAnonymous(_ post: @escaping () -> Void) {
-        Dialog.show(in: view.window ?? view, title: "Post anonymously?", paragraphs: [
+        Dialog.show(in: view.topmost, title: "Post anonymously?", paragraphs: [
             [Markdown.Span(text: "This costs \(Self.anonymousPrice) streetcred in total. You’ll get a random name. Your public profile and spending total won’t change.")],
             [Markdown.Span(text: "You can’t edit or delete the post, earn streetcred from it or receive reply notifications.")],
         ], actions: [Dialog.Action(title: "Cancel"), Dialog.Action(title: "Post", price: Self.anonymousPrice, run: post)])
@@ -555,7 +563,7 @@ extension CanvasViewController {
         guard !composer.lock.isOn else { return Haptics.fail(view) }
         guard !composer.field.isBlank else {
             Haptics.fail(view)
-            composer.field.becomeFirstResponder()
+            composer.field.focus()
             return
         }
         let send = { [weak self] in
@@ -572,7 +580,7 @@ extension CanvasViewController {
                     let id = try await MZClient().comment(text, root: composer.root, parent: composer.parent, anonymous: anonymous, csrf: account.csrf)
                     guard epoch == Session.shared.epoch else { return }
                     composer.clear()
-                    composer.field.resignFirstResponder()
+                    composer.field.unfocus()
                     guard let self else { return }
                     Haptics.confirm(view)
                     done(id)
@@ -586,7 +594,7 @@ extension CanvasViewController {
                 }
             }
         }
-        composer.field.resignFirstResponder()
+        composer.field.unfocus()
         if anonymous { confirmAnonymous(send) } else { send() }
     }
 }

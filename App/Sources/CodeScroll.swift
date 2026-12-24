@@ -1,4 +1,8 @@
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 struct CodeBlock {
     let id: String
@@ -8,6 +12,7 @@ struct CodeBlock {
     let offset: CGFloat
 }
 
+#if os(iOS)
 /// Moves wide code blocks sideways. It never takes touches itself: its pan recognizer lives on the page's scroll view.
 final class CodeScroll: UIScrollView, UIScrollViewDelegate, UIGestureRecognizerDelegate {
     var find: (CGPoint) -> CodeBlock? = { _ in nil }
@@ -74,3 +79,4 @@ final class CodeScroll: UIScrollView, UIScrollViewDelegate, UIGestureRecognizerD
         if let block { moved(block, contentOffset.x) }
     }
 }
+#endif

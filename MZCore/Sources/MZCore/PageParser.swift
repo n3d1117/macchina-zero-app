@@ -470,6 +470,10 @@ struct PageParser {
         }
         if let d = a.find("class=\"domain\"", from: a.pos, to: meta), let open = a.index(of: 0x3e, from: d), let close = a.find("<", from: open, to: meta) {
             domain = s.text(open + 1..<close)
+        } else if let host = url?.split(whereSeparator: { "/?#".contains($0) }).dropFirst().first?.split(separator: "@").last {
+            // Threads give the whole address instead.
+            let host = host.prefix { $0 != (host.hasPrefix("[") ? "]" : ":") } + (host.hasPrefix("[") ? "]" : "")
+            domain = host.hasPrefix("www.") ? String(host.dropFirst(4)) : String(host)
         }
         a.pos = meta + 18
         guard let by = try author(&a) else { throw .missing("author", offset: a.pos) }

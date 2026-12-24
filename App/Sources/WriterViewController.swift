@@ -1,7 +1,12 @@
 import MZCore
+#if os(macOS)
+import AppKit
+import ZeroKitMac
+#else
 import UIKit
-import ZeroKitCore
 import ZeroKitIOS
+#endif
+import ZeroKitCore
 
 /// The one story editor, like the site's expanded one: the fields, a live preview and the ways to post.
 final class WriterScreen: CanvasPage {
@@ -38,29 +43,33 @@ final class WriterScreen: CanvasPage {
         self.scrollView = scrollView
         for field in [title, url] { field.isSingleLine = true }
         title.limit = 140
+        #if os(iOS)
         title.returnKeyType = .next
+        #endif
         title.placeholder = "Title"
-        title.accessibilityLabel = "Title"
-        title.accessibilityIdentifier = "writer.title"
+        title.name("Title")
+        title.identify("writer.title")
         title.submitted = { [weak self] in
             guard let self else { return }
-            _ = (form.editing == nil ? url : text).becomeFirstResponder()
+            _ = (form.editing == nil ? url : text).focus()
         }
         url.limit = 2048
+        #if os(iOS)
         url.keyboardType = .URL
         url.returnKeyType = .next
         url.autocapitalizationType = .none
         url.autocorrectionType = .no
+        #endif
         url.placeholder = "URL, optional for text posts"
-        url.accessibilityLabel = "URL, optional for text posts"
-        url.accessibilityIdentifier = "writer.url"
-        url.submitted = { [weak self] in _ = self?.text.becomeFirstResponder() }
+        url.name("URL, optional for text posts")
+        url.identify("writer.url")
+        url.submitted = { [weak self] in _ = self?.text.focus() }
         text.isMono = true
         text.isScrollEnabled = true
         text.leading = 1.55
         text.placeholder = form.editing == nil ? Composer.hint : ""
-        text.accessibilityLabel = "Text"
-        text.accessibilityIdentifier = "writer.text"
+        text.name("Text")
+        text.identify("writer.text")
         fill()
     }
 
@@ -136,7 +145,7 @@ final class WriterScreen: CanvasPage {
     private(set) var isPinned = true
     var wantsRoom: Bool {
         let (now, end) = rise()
-        return mode == .write && isPinned && text.isFirstResponder && scrollView.contentOffset.y < reach && text.contentSize.height > text.bounds.height - (end - now)
+        return mode == .write && isPinned && text.hasFocus && scrollView.contentOffset.y < reach && text.contentSize.height > text.bounds.height - (end - now)
     }
 
     private func layoutBottom(_ width: CGFloat) -> FormLayout {
@@ -302,7 +311,7 @@ final class WriterScreen: CanvasPage {
 
 final class WriterViewController: CanvasViewController {
     private let form: StoryForm
-    private lazy var screen = WriterScreen(form, zoom: Zoom(traitCollection), scrollView: scrollView)
+    private lazy var screen = WriterScreen(form, zoom: fit, scrollView: scrollView)
     private var previewing: Task<Void, Never>?
     /// The page under the sheet.
     private weak var origin: CanvasViewController?
@@ -327,21 +336,20 @@ final class WriterViewController: CanvasViewController {
             host(field)
             field.edited = { [weak self] in self?.edited() }
         }
+        #if os(iOS)
         scrollView.keyboardDismissMode = .none
+        #endif
         follower.isHidden = true
         view.addSubview(follower)
+        #if os(iOS)
         screen.rise = { [weak self] in self.map { ($0.follower.layer.presentation()?.position.y ?? $0.covered, $0.covered) } ?? (0, 0) }
+        #endif
         form.changed = { [weak self] in
             self?.screen.isStale = true
             self?.canvas.requestRender()
         }
         form.ticked = { [weak self] in self?.canvas.requestRender() }
         start()
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: WriterViewController, _) in
-            self.screen.zoom = Zoom(self.traitCollection)
-            self.preview()
-            self.canvas.requestRender()
-        }
     }
 
     /// Picks up the saved draft, unless the published story has changed since.
@@ -352,7 +360,7 @@ final class WriterViewController: CanvasViewController {
         guard isStale, let draft else { return }
         Task { [weak self] in
             guard let self else { return }
-            Dialog.show(in: view.window ?? view, title: "The published story has changed since your draft.", paragraphs: [], actions: [
+            Dialog.show(in: view.topmost, title: "The published story has changed since your draft.", paragraphs: [], actions: [
                 Dialog.Action(title: "Close"),
                 Dialog.Action(title: "Download draft") { [weak self] in self?.shareMarkdown(StoryForm.markdown(draft.title, draft.url, draft.text)) },
             ])
@@ -372,7 +380,7 @@ final class WriterViewController: CanvasViewController {
     private var isOut = false
     override func viewerChanged() { isOut = true }
 
-    private func focus() { _ = (form.title.isEmpty ? screen.title : screen.text).becomeFirstResponder() }
+    private func focus() { _ = (form.title.isEmpty ? screen.title : screen.text).focus() }
 
     private func edited() {
         form.title = screen.title.content
@@ -382,11 +390,11 @@ final class WriterViewController: CanvasViewController {
         canvas.requestRender()
     }
 
-    override var typing: (field: any FormField, bottom: CGFloat)? { screen.fields.first(where: \.isFirstResponder).map { ($0, $0.frame.maxY) } }
+    override var typing: (field: any FormField, bottom: CGFloat)? { screen.fields.first(where: \.hasFocus).map { ($0, $0.frame.maxY) } }
 
     override func revealCaret(animated: Bool = false) {
         if screen.wantsRoom, !scrollView.isTracking { return scrollView.setContentOffset(CGPoint(x: 0, y: screen.reach), animated: true) }
-        if screen.isPinned, screen.text.isFirstResponder { return }
+        if screen.isPinned, screen.text.hasFocus { return }
         super.revealCaret(animated: animated)
     }
 
@@ -395,17 +403,24 @@ final class WriterViewController: CanvasViewController {
     /// Animated along with the keyboard, for the drawing to follow.
     private let follower = UIView()
 
+    #if os(iOS)
     override func keyboardChanged(_ duration: TimeInterval, _ options: UIView.AnimationOptions) {
         (navigationController as? Sheet)?.covered = covered
         UIView.animate(withDuration: duration, delay: 0, options: options) { self.follower.center.y = self.covered } completion: { [weak self] _ in
             guard let self else { return }
             canvas.renderNow()
             revealCaret(animated: true)
-            if covered > 0, screen.text.isFirstResponder { screen.text.scrollRangeToVisible(screen.text.selectedRange) }
+            if covered > 0, screen.text.hasFocus { screen.text.scrollRangeToVisible(screen.text.selectedRange) }
         }
     }
+    #endif
 
     override var refreshes: Bool { false }
+
+    override func resized() {
+        screen.zoom = fit
+        preview()
+    }
 
     private func preview() {
         previewing?.cancel()
@@ -468,7 +483,7 @@ final class WriterViewController: CanvasViewController {
             case .text(let message): (message, screen.text)
             }
             screen.error = message
-            _ = field.becomeFirstResponder()
+            _ = field.focus()
             return
         }
         view.endEditing(true)
@@ -497,7 +512,7 @@ final class WriterViewController: CanvasViewController {
         view.endEditing(true)
         func code(_ text: String) -> Markdown.Span { Markdown.Span(text: text, style: .code) }
         func plain(_ text: String) -> Markdown.Span { Markdown.Span(text: text) }
-        Dialog.show(in: view.window ?? view, title: "Formatting a story", paragraphs: [
+        Dialog.show(in: view.topmost, title: "Formatting a story", paragraphs: [
             Composer.inline,
             [code("## Heading"), plain(" or "), code("### Subheading"), plain(" on a new line. Use "), code("---"), plain(" on its own for a divider.")],
             [plain("Start list items with "), code("1."), plain(", "), code("-"), plain(", "), code("*"), plain(" or "), code("+"), plain(" and a space. Indent a sublist by one to three spaces.")],

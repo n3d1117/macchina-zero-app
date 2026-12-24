@@ -1,5 +1,9 @@
 import MZCore
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// Drafts of the story editor, one per account and community, or per edited story.
 nonisolated enum DraftStore {

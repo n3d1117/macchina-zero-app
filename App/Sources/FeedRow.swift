@@ -1,6 +1,10 @@
 import CoreText
 import MZCore
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import ZeroKitCore
 
 nonisolated enum Site {
@@ -98,14 +102,14 @@ nonisolated struct FeedRow {
         var flow = Flow(row.zoom)
         flow.y = 15
         if let source = row.comment.source {
-            flow.line([Markdown.Span(text: source.title, link: source.storyID.map(Site.item))], x: row.contentX, width: row.right - row.contentX,
+            flow.line([Markdown.Span(text: source.title, link: source.storyID.map(Site.item))], x: row.contentX, width: row.measure,
                       tone: .active, size: 13, leading: 19.5)
         }
         self.source = flow.ink
         commentTop = row.depth > 0 ? place.isFirst ? 8 : 14 : flow.y + 8
         var end = commentTop + row.height(collapsed: false)
         if let more = row.comment.more {
-            let left = 3 + row.zoom.icon(40), size = row.zoom(13)
+            let left = (row.zoom.isWide ? 19 : 3) + row.zoom.icon(40), size = row.zoom(13)
             self.more = CGRect(x: left, y: end + 6, width: Fonts.width(more, .medium, size), height: size * 1.5)
             end += size * 1.5 + 9
         }
@@ -156,21 +160,21 @@ nonisolated struct ProfileHeader {
         }
         (profile, avatar, label, self.zoom) = (nil, nil, title, zoom)
         let size = zoom(17), line = zoom(22.1), small = zoom.bar(13), row = zoom.bar(19.5), font = Fonts.font(.bold, size)
-        ink.texts.append(StoryRow.Text(string: title, x: 14, baseline: 17 + line / 2 + (CTFontGetAscent(font) - CTFontGetDescent(font)) / 2, role: .bold, size: size, tone: .ink))
+        ink.texts.append(StoryRow.Text(string: title, x: zoom.edge, baseline: 17 + line / 2 + (CTFontGetAscent(font) - CTFontGetDescent(font)) / 2, role: .bold, size: size, tone: .ink))
         var y = 17 + line
         if base == "/replies" {
             let managing = path.hasSuffix("&manage=1"), current = managing ? "/replies?show=subscribed" : path
             if current == "/replies?show=subscribed" {
                 let (name, target) = managing ? ("Back to replies", current) : ("Manage subscriptions", current + "&manage=1"), w = Fonts.width(name, .regular, small)
-                trailing = Tab(title: name, path: target, rect: CGRect(x: width - 20 - w, y: 17 + line / 2 - 17, width: w + 12, height: 34),
-                               line: CGRect(x: width - 14 - w, y: 0, width: w, height: 0), middle: 17 + line / 2, current: false)
+                trailing = Tab(title: name, path: target, rect: CGRect(x: width - zoom.edge - 6 - w, y: 17 + line / 2 - 17, width: w + 12, height: 34),
+                               line: CGRect(x: width - zoom.edge - w, y: 0, width: w, height: 0), middle: 17 + line / 2, current: false)
             }
             y += 12
-            var x: CGFloat = 14
+            var x = zoom.edge
             for (name, show) in [("Unread", "unread"), ("My comments", "comments"), ("Subscribed", "subscribed"), ("All replies", "all")] {
                 let bold = Fonts.width(name, .semibold, small), w = max(bold, Fonts.width(name, .regular, small))
                 if x + w > width - 8 {
-                    x = 14
+                    x = zoom.edge
                     y += row + 12
                 }
                 let target = "/replies?show=" + show, middle = y + row / 2
@@ -199,7 +203,7 @@ nonisolated struct ProfileHeader {
                  profile.moderates.isEmpty ? nil : "Moderates " + profile.moderates.map(Site.scope).joined(separator: ", ")]
             .compactMap(\.self).joined(separator: ", ")
 
-        var x = 14 + side + 12, room = width - 14 - x
+        var x = zoom.edge + side + 12, room = zoom.measure(width - zoom.edge - x)
         var flow = Flow(zoom)
         func text(_ s: String, _ x: CGFloat, middle: CGFloat, _ role: FontRole, _ size: CGFloat, _ tone: StoryRow.Tone) {
             let font = Fonts.font(role, size)
@@ -296,11 +300,11 @@ nonisolated struct ProfileHeader {
 
         let base = path.split(separator: "?").first.map(String.init) ?? path
         var tabsTop = bar + 1
-        cursor = 14
+        cursor = zoom.edge
         for (title, target) in [("Show all", base), ("Stories", base + "?show=stories"), ("Comments", base + "?show=comments")] {
             let bold = Fonts.width(title, .semibold, size), w = max(bold, Fonts.width(title, .regular, size))
             if cursor + w > width - 8 {
-                cursor = 14
+                cursor = zoom.edge
                 tabsTop += 34 + line
             }
             let middle = tabsTop + 17 + line / 2
@@ -336,12 +340,12 @@ nonisolated struct SubscriptionRow {
         let button = Fonts.width("Unsubscribe", .regular, zoom(14))
         var flow = Flow(zoom)
         flow.y = 14
-        flow.line([Markdown.Span(text: subscription.title)], x: 14, width: width - 28 - 16 - button, tone: subscription.target == nil ? .ink : .active,
+        flow.line([Markdown.Span(text: subscription.title)], x: zoom.edge, width: width - 2 * zoom.edge - 16 - button, tone: subscription.target == nil ? .ink : .active,
                   role: subscription.target == nil ? .regular : .semibold, size: 14, leading: 21)
         ink = flow.ink
         height = flow.y + 15
-        title = CGRect(x: 14, y: 14, width: width - 28 - 16 - button, height: flow.y - 14)
-        unsubscribe = CGRect(x: width - 14 - button, y: 0, width: button, height: flow.y + 14)
+        title = CGRect(x: zoom.edge, y: 14, width: width - 2 * zoom.edge - 16 - button, height: flow.y - 14)
+        unsubscribe = CGRect(x: width - zoom.edge - button, y: 0, width: button, height: flow.y + 14)
     }
 }
 

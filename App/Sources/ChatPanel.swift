@@ -1,7 +1,12 @@
 import MZCore
+#if os(macOS)
+import AppKit
+import ZeroKitMac
+#else
 import UIKit
-import ZeroKitCore
 import ZeroKitIOS
+#endif
+import ZeroKitCore
 
 /// The room's panels that stay up while the site answers: who the member has silenced, and who someone is.
 final class ChatPanel: NSObject, ZeroKitIOSPageController, UIScrollViewDelegate {
@@ -10,7 +15,7 @@ final class ChatPanel: NSObject, ZeroKitIOSPageController, UIScrollViewDelegate 
         case profile(name: String, since: String, bio: String)
     }
 
-    private final class Scrim: UIView {
+    private final class Scrim: ModalView {
         var owner: ChatPanel?
         override func accessibilityPerformEscape() -> Bool {
             owner?.close()
@@ -20,6 +25,9 @@ final class ChatPanel: NSObject, ZeroKitIOSPageController, UIScrollViewDelegate 
             super.layoutSubviews()
             owner?.layout()
         }
+        #if os(macOS)
+        override func confirm() { owner?.close() }
+        #endif
     }
 
     private static let backdrop = Color(0x0d0923)
@@ -28,7 +36,11 @@ final class ChatPanel: NSObject, ZeroKitIOSPageController, UIScrollViewDelegate 
         MainActor.assumeIsolated { Sprites.rasterize(name, size, scale) }
     }
     /// Never takes touches: its pan recognizer lives on the canvas.
+    #if os(iOS)
     private let list = UIScrollView()
+    #else
+    private let list = InnerScroll(isHorizontal: false)
+    #endif
     private(set) var content: Content
     /// Takes someone off the list, or opens a full profile.
     var choose: (String) -> Void = { _ in }
@@ -49,19 +61,25 @@ final class ChatPanel: NSObject, ZeroKitIOSPageController, UIScrollViewDelegate 
         canvas.controller = self
         canvas.rendersOnChangeOnly = true
         canvas.onAccessibilityFocus = { [weak self] in self?.reveal($0) }
-        list.isUserInteractionEnabled = false
         list.showsVerticalScrollIndicator = false
+        #if os(iOS)
+        list.isUserInteractionEnabled = false
         list.contentInsetAdjustmentBehavior = .never
         list.scrollsToTop = false
+        #endif
         list.delegate = self
         canvas.addSubview(list)
+        #if os(iOS)
         canvas.addGestureRecognizer(list.panGestureRecognizer)
+        #endif
         view.endEditing(true)
         scrim.owner = self
         scrim.frame = view.bounds
-        scrim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        scrim.autoresizingMask = .fills
         scrim.backgroundColor = UIColor(red: CGFloat(Self.backdrop.x), green: CGFloat(Self.backdrop.y), blue: CGFloat(Self.backdrop.z), alpha: 0.4)
+        #if os(iOS)
         scrim.accessibilityViewIsModal = true
+        #endif
         scrim.addSubview(canvas)
         scrim.alpha = 0
         view.addSubview(scrim)
@@ -69,7 +87,11 @@ final class ChatPanel: NSObject, ZeroKitIOSPageController, UIScrollViewDelegate 
         UIView.animate(withDuration: 0.15) { self.scrim.alpha = 1 }
         Haptics.pick(view)
         UIAccessibility.post(notification: .screenChanged, argument: canvas)
+        #if os(macOS)
+        scrim.focus()
+        #else
         scrim.registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { [weak self] (_: Scrim, _) in self?.layout() }
+        #endif
     }
 
     func show(_ content: Content) {
@@ -87,7 +109,7 @@ final class ChatPanel: NSObject, ZeroKitIOSPageController, UIScrollViewDelegate 
     // MARK: Layout
 
     private func layout() {
-        let zoom = zoom, area = scrim.bounds.inset(by: (scrim.window ?? scrim).safeAreaInsets), width = (min(zoom(isProfile ? 380 : 460), scrim.bounds.width * 0.94)).rounded()
+        let zoom = zoom, area = scrim.bounds.inset(by: scrim.topmost.safeAreaInsets).intersection(scrim.unfolded), width = (min(zoom(isProfile ? 380 : 460), area.width * 0.94)).rounded()
         let x = pad + 1, room = width - x * 2
         guard room > 0 else { return }
         var top = Flow(zoom), body = Flow(zoom), end: CGFloat = 0, high: CGFloat = 0
@@ -141,8 +163,8 @@ final class ChatPanel: NSObject, ZeroKitIOSPageController, UIScrollViewDelegate 
         case .profile:
             button = CGRect(x: x, y: y - x - 1 - zoom(14) * 1.5, width: Fonts.width("View full profile ↗\u{FE0E}", .semibold, zoom(14)), height: zoom(14) * 1.5)
         }
-        canvas.bounds.size = CGSize(width: width + 4, height: y.rounded(.up) + 4)
-        canvas.center = CGPoint(x: scrim.bounds.midX + 2, y: area.midY + 2)
+        canvas.resize(CGSize(width: width + 4, height: y.rounded(.up) + 4))
+        canvas.center = CGPoint(x: area.midX + 2, y: area.midY + 2)
         canvas.requestRender()
     }
 

@@ -32,6 +32,7 @@ struct LiveTests {
             let whole = try MZParser.thread(html)
             #expect(whole.header.id == story.id)
             #expect(whole.header.story?.title.isEmpty == false)
+            #expect(whole.header.story?.domain == story.domain)
             #expect(Set(whole.comments.map(\.id)).count == whole.comments.count)
             #expect(unknownTags(in: html).isEmpty)
             all += whole.comments

@@ -1,5 +1,8 @@
-import SafariServices
 import MZCore
+#if os(macOS)
+import AppKit
+#else
+import SafariServices
 import UIKit
 
 @main
@@ -12,7 +15,7 @@ final class SceneDelegate: UIResponder, UIWindowSceneDelegate {
         guard let scene = scene as? UIWindowScene else { return }
         let window = Window(windowScene: scene)
         Appearance.apply(window)
-        window.rootViewController = Navigation(rootViewController: HomeViewController())
+        window.rootViewController = Shell(Navigation(rootViewController: HomeViewController()))
         window.makeKeyAndVisible()
         self.window = window
     }
@@ -33,21 +36,27 @@ final class Window: UIWindow {
     var touchedAtEdge: Bool { (touchedAt?.x ?? .infinity) < 24 }
 }
 
-final class Navigation: UINavigationController, UIGestureRecognizerDelegate, UINavigationControllerDelegate {
+extension Navigation: UIGestureRecognizerDelegate, UINavigationControllerDelegate {}
+#endif
+
+final class Navigation: UINavigationController {
     private(set) lazy var masthead = Masthead(self)
     let toast = Toast()
     private var watching: Task<Void, Never>?
 
     override func viewDidLoad() {
         super.viewDidLoad()
+        #if os(iOS)
         setNavigationBarHidden(true, animated: false)
         interactivePopGestureRecognizer?.delegate = self
         interactiveContentPopGestureRecognizer?.delegate = self
         delegate = self
-        additionalSafeAreaInsets.top = Masthead.height
-        view.addSubview(masthead.canvas)
+        let isReading = { [weak self] in !(self?.presentedViewController is SFSafariViewController) && UIApplication.shared.applicationState != .background }
+        #else
+        let isReading = { [weak self] in !(self?.presentedViewController is WebSheet) && UIApplication.shared.applicationState == .active }
+        #endif
         view.addSubview(toast.canvas)
-        Session.shared.start(isReading: { [weak self] in !(self?.presentedViewController is SFSafariViewController) && UIApplication.shared.applicationState != .background }) { [weak self] in
+        Session.shared.start(isReading: isReading) { [weak self] in
             guard let self else { return }
             masthead.canvas.requestRender()
             (presentedViewController as? Sheet)?.sessionChanged()
@@ -62,11 +71,8 @@ final class Navigation: UINavigationController, UIGestureRecognizerDelegate, UIN
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
-        view.bringSubviewToFront(masthead.canvas)
         view.bringSubviewToFront(toast.canvas)
-        for case let scrim as Dialog.Scrim in view.subviews { view.bringSubviewToFront(scrim) }
         toast.layout(view.bounds.inset(by: UIEdgeInsets(top: 0, left: 0, bottom: max(view.safeAreaInsets.bottom, (topViewController as? CanvasViewController)?.covered ?? 0), right: 0)))
-        masthead.layout(width: view.bounds.width, inset: view.window?.safeAreaInsets.top ?? 0)
     }
 
     /// Asks whether anyone is talking on Home while its icon is on screen, as often as the site.
@@ -95,11 +101,39 @@ final class Navigation: UINavigationController, UIGestureRecognizerDelegate, UIN
         Session.shared.opened()
     }
 
+    #if os(macOS)
+    override func shown() {
+        masthead.canvas.requestRender()
+        Session.shared.opened()
+        view.window?.title = topViewController?.title ?? "Macchina Zero"
+        guard let page = topViewController as? CanvasViewController, view.window?.firstResponder is NSText == false else { return }
+        view.window?.makeFirstResponder(page.scrollView.space)
+    }
+    #else
     func navigationController(_ navigationController: UINavigationController, willShow viewController: UIViewController, animated: Bool) { masthead.canvas.requestRender() }
 
     func navigationController(_ navigationController: UINavigationController, didShow viewController: UIViewController, animated: Bool) { Session.shared.opened() }
 
     override var childForStatusBarStyle: UIViewController? { topViewController }
+
+    // MARK: Keyboard
+
+    override var keyCommands: [UIKeyCommand]? {
+        guard presentedViewController == nil, topViewController is CanvasViewController,
+              !(stage.subviews + (view.window?.subviews ?? [])).contains(where: \.accessibilityViewIsModal) else { return nil }
+        func command(_ title: String, _ key: String, _ action: Selector) -> UIKeyCommand { UIKeyCommand(title: title, action: action, input: key, modifierFlags: .command) }
+        return [command("Search", "f", #selector(pressedSearch)), command("New Story", "n", #selector(pressedSubmit)), command("Reload", "r", #selector(pressedReload)),
+                command("Back", "[", #selector(pressedBack))]
+            + Pen.tabTitles.enumerated().map { command($1, String($0 + 1), #selector(pressedTab)) }
+    }
+
+    private var top: CanvasViewController? { topViewController as? CanvasViewController }
+
+    @objc private func pressedSearch() { top?.handleTap(id: "search", pointPt: .zero) }
+    @objc private func pressedSubmit() { top?.handleTap(id: "submit", pointPt: .zero) }
+    @objc private func pressedReload() { _ = top?.accessibilityPerformMagicTap() }
+    @objc private func pressedBack() { if viewControllers.count > 1, transitionCoordinator == nil { popViewController(animated: true) } }
+    @objc private func pressedTab(_ command: UIKeyCommand) { if let n = command.input.flatMap(Int.init) { top?.handleTap(id: "nav.\(n - 1)", pointPt: .zero) } }
 
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard viewControllers.count > 1, transitionCoordinator == nil else { return false }
@@ -108,4 +142,5 @@ final class Navigation: UINavigationController, UIGestureRecognizerDelegate, UIN
         let velocity = pan.velocity(in: view)
         return velocity.x > abs(velocity.y)
     }
+    #endif
 }

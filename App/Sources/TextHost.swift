@@ -1,5 +1,9 @@
 import CoreText
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 nonisolated struct BodyText {
     struct Line {
@@ -33,6 +37,7 @@ nonisolated struct BodyText {
     var lines: [Line]
 }
 
+#if os(iOS)
 /// UIKit's own text selection over glyphs that Metal draws.
 final class TextHost: UIView, UITextInput {
     private final class Position: UITextPosition {
@@ -261,3 +266,4 @@ final class TextHost: UIView, UITextInput {
         return Span(text.string.rangeOfComposedCharacterSequence(at: index(at)))
     }
 }
+#endif

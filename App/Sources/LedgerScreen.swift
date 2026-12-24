@@ -1,5 +1,9 @@
 import MZCore
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import ZeroKitCore
 
 /// The site's table of streetcred transactions.
@@ -121,7 +125,7 @@ nonisolated struct LedgerLayout {
 
     private init(_ page: LedgerPage, _ entries: [Ledger.Entry], width: CGFloat, zoom: Zoom) {
         (self.page, self.entries, self.zoom) = (page, entries, zoom)
-        let x: CGFloat = 14, room = width - 28
+        let x = zoom.gutter, room = zoom.column(width)
         table = LedgerTable(entries, x: x, width: room, zoom: zoom, now: Int(Date().timeIntervalSince1970))
         let size = zoom(16), middle = zoom(24) / 2
         var flow = Flow(zoom)
@@ -183,10 +187,10 @@ final class LedgerScreen: CanvasPage {
         self.scrollView = scrollView
     }
 
-    private static let top = Pen.toolbarHeight(community: false, tabs: false)
+    private var top: CGFloat { Pen.toolbarHeight(zoom, community: false, tabs: false) }
 
     func step(dt: Float, viewportPt: CGSize, safeArea: UIEdgeInsets, now: CFTimeInterval) -> Bool {
-        let size = CGSize(width: viewportPt.width, height: safeArea.top + Self.top + (layout?.height ?? 0) + (hasFailed ? 160 : 0) + safeArea.bottom)
+        let size = CGSize(width: viewportPt.width, height: safeArea.top + self.top + (layout?.height ?? 0) + (hasFailed ? 160 : 0) + safeArea.bottom)
         if scrollView.contentSize != size { scrollView.contentSize = size }
         if let next = layout?.page.next, !hasFailed, size.height - viewportPt.height - scrollView.contentOffset.y < viewportPt.height * 2 { loadNext(next) }
         return scrollView.isTracking || scrollView.isDecelerating
@@ -194,12 +198,12 @@ final class LedgerScreen: CanvasPage {
 
     func buildScene(ctx: RenderContext, viewportPt: CGSize, safeArea: UIEdgeInsets, scale: Float, isLightMode: Bool, activeTouchPt: CGPoint?, pressedID: String?) {
         draw(ctx, viewportPt, top: safeArea.top - scrollView.contentOffset.y, isLightMode: isLightMode, pressedID: pressedID)
-        let offset = scrollView.contentOffset.y, past = Float(min(1, max(0, (offset - Self.top) / 30)))
+        let offset = scrollView.contentOffset.y, past = Float(min(1, max(0, (offset - self.top) / 30)))
         Masthead.edge(ctx, safeArea: safeArea, offset: offset, tint: Theme.night + (ctx.clearColor - Theme.night) * past)
     }
 
     func draw(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?) {
-        let pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark, pressed: pressedID), width = viewportPt.width, y = top + Self.top
+        let pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark, pressed: pressedID), width = viewportPt.width, y = top + self.top
         ctx.clearColor = pen.theme.paper
         if top > 0 { pen.fill(CGRect(x: 0, y: 0, width: width, height: top), Theme.night) }
         if y > -pen.margin { pen.toolbar(width: width, y: top, zoom: zoom, toolbar) }
@@ -213,7 +217,7 @@ final class LedgerScreen: CanvasPage {
     }
 
     var toolbar: Toolbar { Toolbar(showsTabs: false) }
-    var chromeHeight: CGFloat { Self.top }
+    var chromeHeight: CGFloat { self.top }
 
     private func url(_ id: String) -> URL? { layout?.table.url(id) ?? layout?.ink.links.first { "link.\($0.id)" == id }?.url }
 
@@ -233,8 +237,11 @@ extension Pen {
 }
 
 final class LedgerViewController: CanvasViewController {
-    private lazy var screen = LedgerScreen(zoom: Zoom(traitCollection), scrollView: scrollView)
+    private lazy var screen = LedgerScreen(zoom: fit, scrollView: scrollView)
     private var loading: Task<Void, Never>?
+    private var latest: (page: LedgerPage, entries: [Ledger.Entry])?
+    private var asked = 0
+    private var shown = 0
     private let epoch = Session.shared.epoch
 
     override var address: String? { "/account/streetcred" }
@@ -256,11 +263,11 @@ final class LedgerViewController: CanvasViewController {
             default: break
             }
         }
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: LedgerViewController, _) in
-            self.screen.zoom = Zoom(self.traitCollection)
-            guard let layout = self.screen.layout else { return }
-            Task { await self.show(layout.page, layout.entries) }
-        }
+    }
+
+    override func resized() {
+        screen.zoom = fit
+        if let latest { Task { await show(latest.page, latest.entries) } }
     }
 
     isolated deinit { loading?.cancel() }
@@ -280,8 +287,11 @@ final class LedgerViewController: CanvasViewController {
     }
 
     private func show(_ page: LedgerPage, _ entries: [Ledger.Entry]) async {
-        let layout = await LedgerLayout.make(page, entries, width: view.bounds.width, zoom: screen.zoom)
-        guard !Task.isCancelled else { return }
+        latest = (page, entries)
+        asked += 1
+        let turn = asked, layout = await LedgerLayout.make(page, entries, width: view.bounds.width, zoom: screen.zoom)
+        guard !Task.isCancelled, turn > shown else { return }
+        shown = turn
         screen.layout = layout
         canvas.requestRender()
     }

@@ -1,4 +1,8 @@
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import ZeroKitCore
 
 /// Pull to refresh. The masthead's computer drops into the gap above the page: asleep at first, its keys light up as the pull grows,
@@ -22,9 +26,11 @@ final class Refresher {
     private var woke: CFTimeInterval = 0
     private var result: Bool?
     private var ended: (at: CFTimeInterval, ok: Bool)?
+    #if os(iOS)
     private let tick = UIImpactFeedbackGenerator(style: .light)
     private let thunk = UIImpactFeedbackGenerator(style: .medium)
     private let notice = UINotificationFeedbackGenerator()
+    #endif
     var pixel: CGFloat = 2
 
     private var hasHat: Bool { Sprites.hat != nil }
@@ -33,6 +39,7 @@ final class Refresher {
     private var threshold: CGFloat { rest + 16 }
     private var armed: Bool { lit == Self.keys.count }
 
+    #if os(iOS)
     func prepare() {
         tick.prepare()
         thunk.prepare()
@@ -51,11 +58,15 @@ final class Refresher {
         lit = now
     }
 
+    #endif
+
     /// Starts loading if the pull went far enough, or right away when `force` is set.
     func release(force: Bool = false) -> Bool {
         guard phase == .idle, armed || force else { return false }
         phase = .loading(since: CACurrentMediaTime())
+        #if os(iOS)
         notice.prepare()
+        #endif
         return true
     }
 
@@ -71,7 +82,9 @@ final class Refresher {
             ended = (now, ok)
             result = nil
             woke = now
+            #if os(iOS)
             notice.notificationOccurred(ok ? .success : .error)
+            #endif
             if UIAccessibility.isVoiceOverRunning { UIAccessibility.post(notification: .announcement, argument: ok ? "Refreshed" : "Couldn't refresh") }
         case .finished(let at, _):
             guard now - at > 0.7, !scrollView.isTracking, !scrollView.isDecelerating else { break }

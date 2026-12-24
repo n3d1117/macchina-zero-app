@@ -1,7 +1,12 @@
 import MZCore
+#if os(macOS)
+import AppKit
+import ZeroKitMac
+#else
 import UIKit
-import ZeroKitCore
 import ZeroKitIOS
+#endif
+import ZeroKitCore
 
 /// A post the member wants to change, and the discussion it is in.
 struct Post {
@@ -117,13 +122,15 @@ final class FormScreen: CanvasPage {
         self.zoom = zoom
         self.scrollView = scrollView
         title.isSingleLine = true
+        #if os(iOS)
         title.returnKeyType = .next
+        #endif
         title.limit = 140
-        title.accessibilityLabel = "Title"
-        title.accessibilityIdentifier = "form.title"
+        title.name("Title")
+        title.identify("form.title")
         text.isScrollEnabled = true
-        text.accessibilityIdentifier = "form.text"
-        title.submitted = { [weak self] in _ = self?.text.becomeFirstResponder() }
+        text.identify("form.text")
+        title.submitted = { [weak self] in _ = self?.text.focus() }
     }
 
     func setNeedsLayout() { needsLayout = true }
@@ -327,7 +334,7 @@ final class FormViewController: CanvasViewController {
     /// The page under the sheet.
     private weak var origin: CanvasViewController?
     override var refreshes: Bool { false }
-    private lazy var screen = FormScreen(zoom: Zoom(traitCollection), scrollView: scrollView)
+    private lazy var screen = FormScreen(zoom: fit, scrollView: scrollView)
     private var form: StoryForm?
     private var loading: Task<Void, Never>?
     private var previewing: Task<Void, Never>?
@@ -361,18 +368,15 @@ final class FormViewController: CanvasViewController {
         super.viewDidLoad()
         page = screen
         screen.act = { [weak self] in self?.act($0) }
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: FormViewController, _) in
-            self.screen.zoom = Zoom(self.traitCollection)
-            self.preview()
-            self.canvas.requestRender()
-        }
         switch purpose {
         case .separate(let duplicate, let community): show(StoryForm(community: community, duplicate: duplicate))
         case .edit: load()
         }
     }
 
+    #if os(iOS)
     override func keyboardChanged(_ duration: TimeInterval, _ options: UIView.AnimationOptions) { (navigationController as? Sheet)?.covered = covered }
+    #endif
 
     private func close() { (navigationController as? Sheet)?.close() }
 
@@ -413,7 +417,7 @@ final class FormViewController: CanvasViewController {
     private func show(_ form: StoryForm) {
         self.form = form
         screen.text.leading = 1.55
-        screen.text.accessibilityLabel = "Text"
+        screen.text.name("Text")
         screen.kind = .story(form)
         screen.title.content = form.title
         screen.text.content = form.text
@@ -440,7 +444,7 @@ final class FormViewController: CanvasViewController {
     private func show(_ edit: EditForm) {
         screen.text.isMono = true
         screen.text.limit = Composer.limit
-        screen.text.accessibilityLabel = "Comment"
+        screen.text.name("Comment")
         screen.text.content = Self.held[[edit.id, edit.version]] ?? edit.text
         screen.kind = .comment(edit)
         host(screen.text)
@@ -454,10 +458,15 @@ final class FormViewController: CanvasViewController {
         preview()
     }
 
+    override func resized() {
+        screen.zoom = fit
+        preview()
+    }
+
     private func preview() {
         guard view.bounds.width > 0 else { return }
         guard case .comment = screen.kind else { return }
-        let markdown = screen.text.content, zoom = Zoom(traitCollection), width = view.bounds.width - 28
+        let markdown = screen.text.content, zoom = fit, width = view.bounds.width - 28
         previewing?.cancel()
         previewing = Task { [weak self] in
             let preview = await Preview.make(markdown, story: false, x: 14, width: width, zoom: zoom)
@@ -467,7 +476,7 @@ final class FormViewController: CanvasViewController {
         }
     }
 
-    override var typing: (field: any FormField, bottom: CGFloat)? { screen.fields.first(where: \.isFirstResponder).map { ($0, $0.frame.maxY + 8) } }
+    override var typing: (field: any FormField, bottom: CGFloat)? { screen.fields.first(where: \.hasFocus).map { ($0, $0.frame.maxY + 8) } }
 
     // MARK: Actions
 
@@ -492,7 +501,7 @@ final class FormViewController: CanvasViewController {
             case .url(let message), .text(let message): (message, screen.text)
             }
             toast?.show(message)
-            field.becomeFirstResponder()
+            field.focus()
             return
         }
         view.endEditing(true)
@@ -524,7 +533,7 @@ final class FormViewController: CanvasViewController {
         guard case .comment(let edit) = screen.kind, case .edit(let post) = purpose, !screen.isBusy, case .member(let account) = Session.shared.state else { return }
         guard !screen.text.isBlank else {
             Haptics.fail(view)
-            _ = screen.text.becomeFirstResponder()
+            _ = screen.text.focus()
             return
         }
         view.endEditing(true)
@@ -554,7 +563,7 @@ final class FormViewController: CanvasViewController {
 extension CanvasViewController {
     func delete(_ post: Post) {
         let isStory = post.title != nil
-        Dialog.show(in: view.window ?? view, title: isStory ? "Delete story?" : "Delete comment?", paragraphs: isStory ? [
+        Dialog.show(in: view.topmost, title: isStory ? "Delete story?" : "Delete comment?", paragraphs: isStory ? [
             [Markdown.Span(text: post.title ?? "", style: .bold)],
             [Markdown.Span(text: "You can delete a story during its first 7 days and only before its first comment. This can’t be undone.")],
         ] : [
@@ -567,7 +576,7 @@ extension CanvasViewController {
 
     func anonymize(_ post: Post) {
         let isStory = post.title != nil
-        Dialog.show(in: navigationController?.view ?? view, title: "Remove your name?", paragraphs: (post.title.map { [[Markdown.Span(text: $0, style: .bold)]] } ?? []) + [
+        Dialog.show(in: navigationController?.stage ?? view, title: "Remove your name?", paragraphs: (post.title.map { [[Markdown.Span(text: $0, style: .bold)]] } ?? []) + [
             [Markdown.Span(text: "This is permanent and free.", style: .bold),
              Markdown.Span(text: " A random name will replace yours. " + (isStory ? "The story, its score and the entire discussion will stay public." : "The text, date, score, reactions and replies will stay public."))],
             [Markdown.Span(text: "The \(isStory ? "story" : "comment") leaves your profile and your replies inbox. You’ll lose author controls, reply alerts and future streetcred rewards for it. Past charges and rewards stay the same.")],
@@ -658,7 +667,7 @@ extension CanvasViewController {
     }
 
     func confirm(_ question: String, _ title: String, _ run: @escaping () -> Void) {
-        Dialog.show(in: view.window ?? view, title: question, paragraphs: [], actions: [Dialog.Action(title: "Cancel"), Dialog.Action(title: title) { [weak self] in
+        Dialog.show(in: view.topmost, title: question, paragraphs: [], actions: [Dialog.Action(title: "Cancel"), Dialog.Action(title: title) { [weak self] in
             run()
             self?.canvas.requestRender()
         }])
@@ -666,12 +675,16 @@ extension CanvasViewController {
 
     func shareMarkdown(_ file: URL?) {
         guard let file else { return }
+        #if os(iOS)
         share(file, from: "draft.options")
+        #else
+        export(file)
+        #endif
     }
 
     func draftOptions(_ form: StoryForm, discarded: @escaping () -> Void) {
         let editing = form.editing != nil, spans = { (text: String) in [Markdown.Span(text: text)] }
-        Dialog.show(in: view.window ?? view, title: editing ? "Draft of this story" : "Draft in " + Site.scope(form.community), paragraphs: [
+        Dialog.show(in: view.topmost, title: editing ? "Draft of this story" : "Draft in " + Site.scope(form.community), paragraphs: [
             spans(editing ? "Edits are saved separately for this story. You can reopen the editor for 24 hours after posting. Logging out removes drafts on this device."
                 : "This device can keep one new draft per community for 30 days. Logging out removes drafts on this device."),
             spans("Turning off autosave removes this copy and keeps the editor open. Download a copy before leaving."),

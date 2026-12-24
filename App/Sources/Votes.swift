@@ -1,7 +1,12 @@
 import MZCore
+#if os(macOS)
+import AppKit
+import ZeroKitMac
+#else
 import UIKit
-import ZeroKitCore
 import ZeroKitIOS
+#endif
+import ZeroKitCore
 
 enum Votes {
     enum Request {
@@ -19,13 +24,14 @@ enum Votes {
     }
 }
 
+#if os(iOS)
 enum Haptics {
     static func tap(_ view: UIView) { UIImpactFeedbackGenerator(style: .light, view: view).impactOccurred() }
     static func confirm(_ view: UIView) { UIImpactFeedbackGenerator(style: .medium, view: view).impactOccurred() }
     static func pick(_ view: UIView) { UISelectionFeedbackGenerator(view: view).selectionChanged() }
     static func fail(_ view: UIView) { UINotificationFeedbackGenerator(view: view).notificationOccurred(.error) }
 }
-
+#endif
 extension Story {
     mutating func apply(_ result: VoteResult) {
         score = result.score
@@ -72,7 +78,7 @@ extension CanvasViewController {
     }
 
     private func confirmDownvote(cost: Int, then down: @escaping (Int) -> Void) {
-        Dialog.show(in: view.window ?? view, title: "Are you sure?", paragraphs: [
+        Dialog.show(in: view.topmost, title: "Are you sure?", paragraphs: [
             [Markdown.Span(text: "Downvote spam, misleading claims or off-topic contributions. If you simply disagree, consider replying instead.")],
             [Markdown.Span(text: "This costs "), Markdown.Span(text: "\(cost) streetcred", style: .bold),
              Markdown.Span(text: " and lowers the score by 1 after 60 seconds. Undo before then for a full refund.")],
@@ -84,7 +90,7 @@ extension CanvasViewController {
     func report(_ post: Post, version: Int) {
         guard case .member = Session.shared.state, let navigation = navigationController as? Navigation else { return }
         let reasons = ReportReason.allCases
-        Dialog.show(in: navigation.view, title: post.title == nil ? "Report comment" : "Report story", paragraphs: (post.title.map { [[Markdown.Span(text: $0)]] } ?? []) + [
+        Dialog.show(in: navigation.stage, title: post.title == nil ? "Report comment" : "Report story", paragraphs: (post.title.map { [[Markdown.Span(text: $0)]] } ?? []) + [
             [Markdown.Span(text: "Sharing private information", style: .bold),
              Markdown.Span(text: " is free to report and goes straight to the moderators. Other reports cost 1 streetcred and trigger an alert after 3 distinct reports.")],
             [Markdown.Span(text: "Contact the operator privately", link: Site.privacy("contact")), Markdown.Span(text: " to request removal of your personal data.")],
@@ -114,7 +120,7 @@ extension Votes {
             }
             return done()
         }
-        let view = navigation.view!, toast = navigation.toast
+        let view: UIView = navigation.view, toast = navigation.toast
         switch action {
         case .down, .report: Haptics.confirm(view)
         default: Haptics.tap(view)

@@ -1,7 +1,13 @@
 import ImageIO
 import MZCore
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
+#if os(iOS)
 import UIKit.UIGestureRecognizerSubclass
+#endif
 import ZeroKitCore
 
 /// The site's 16 × 16 avatar editor.
@@ -82,10 +88,15 @@ final class AvatarEditor {
             slider.minimumValue = range.lowerBound
             slider.maximumValue = range.upperBound
             slider.value = value
+            #if os(iOS)
             slider.minimumTrackTintColor = .theme(\.active)
-            slider.accessibilityLabel = label
-            slider.isHidden = true
             slider.addAction(UIAction { [weak self] _ in self?.reframe() }, for: .valueChanged)
+            #else
+            slider.trackFillColor = .theme(\.active)
+            slider.changed = { [weak self] in self?.reframe() }
+            #endif
+            slider.name(label)
+            slider.isHidden = true
         }
     }
 
@@ -694,6 +705,7 @@ final class AvatarEditor {
     }
 }
 
+#if os(iOS)
 /// Takes the touches over the drawing before the page can scroll or swipe back with them.
 final class Easel: UIView {
     var began: (CGPoint) -> Void = { _ in }
@@ -765,3 +777,4 @@ final class Easel: UIView {
         }
     }
 }
+#endif

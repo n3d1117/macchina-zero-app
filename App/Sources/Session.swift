@@ -1,5 +1,9 @@
 import MZCore
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 final class Session {
     enum State {

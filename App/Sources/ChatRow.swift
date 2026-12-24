@@ -1,6 +1,10 @@
 import CoreText
 import MZCore
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import ZeroKitCore
 
 struct ChatTheme {

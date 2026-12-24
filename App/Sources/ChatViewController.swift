@@ -1,9 +1,13 @@
 import MZCore
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import ZeroKitCore
 
 final class ChatViewController: CanvasViewController {
-    private lazy var screen = ChatScreen(zoom: Zoom(traitCollection), scrollView: scrollView)
+    private lazy var screen = ChatScreen(zoom: fit, scrollView: scrollView)
     private var bar: ChatBar { screen.bar }
     private let room = ChatRoom()
     private let chime = Chime()
@@ -49,6 +53,7 @@ final class ChatViewController: CanvasViewController {
         screen.showsNews = UserDefaults.standard.object(forKey: "chat-news") as? Bool ?? true
         screen.hasSound = UserDefaults.standard.object(forKey: "chat-sound") as? Bool ?? true
         screen.now = { [weak self] in self?.room.now ?? 0 }
+        #if os(iOS)
         screen.rise = { [weak self] in
             guard let self else { return (0, 0, false) }
             // A finger can drag the keyboard away, which only its guide tells.
@@ -56,6 +61,7 @@ final class ChatViewController: CanvasViewController {
             let layer = follower.layer
             return (max(0, layer.presentation()?.position.y ?? layer.position.y), covered, layer.animationKeys()?.isEmpty == false)
         }
+        #endif
         screen.needsHistory = { [weak self] in self?.room.hurry() }
         screen.go = { [weak self] in self?.open($0) }
         screen.act = { [weak self] in self?.act($0) }
@@ -84,7 +90,9 @@ final class ChatViewController: CanvasViewController {
         view.addSubview(follower)
         view.addSubview(bar.field)
         canvas.accessibleViews = [bar.field]
+        #if os(iOS)
         scrollView.keyboardDismissMode = .interactive
+        #endif
         if case .member(let account) = Session.shared.state { greet(account) }
         if Self.known.epoch == epoch {
             if let terms = Self.known.terms { bar.terms = terms }
@@ -94,10 +102,11 @@ final class ChatViewController: CanvasViewController {
         for name in [UIApplication.didEnterBackgroundNotification, UIApplication.willEnterForegroundNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(switched), name: name, object: nil)
         }
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: ChatViewController, _) in
-            self.screen.zoom = Zoom(self.traitCollection)
-            self.layout()
-        }
+    }
+
+    override func resized() {
+        screen.zoom = fit
+        layout()
     }
 
     isolated deinit {
@@ -186,10 +195,12 @@ final class ChatViewController: CanvasViewController {
         canvas.requestRender()
     }
 
+    #if os(iOS)
     override func keyboardChanged(_ duration: TimeInterval, _ options: UIView.AnimationOptions) {
         UIView.animate(withDuration: duration, delay: 0, options: options) { self.follower.center.y = self.covered } completion: { [weak self] _ in self?.canvas.requestRender() }
         canvas.requestRender()
     }
+    #endif
 
     override func scrollViewDidScroll(_ scrollView: UIScrollView) {
         super.scrollViewDidScroll(scrollView)
@@ -317,7 +328,11 @@ final class ChatViewController: CanvasViewController {
         fresh = []
         if screen.hasSound, new.contains(where: \.isAddressed), UIApplication.shared.applicationState == .active { chime.ring() }
         if UIAccessibility.isVoiceOverRunning {
+            #if os(iOS)
             for row in new where row.row.name != screen.me { UIAccessibility.post(notification: .announcement, argument: NSAttributedString(string: row.label, attributes: [.accessibilitySpeechQueueAnnouncement: true])) }
+            #else
+            for row in new where row.row.name != screen.me { UIAccessibility.post(notification: .announcement, argument: row.label) }
+            #endif
         }
         arrive()
         if isWatching { room.catchUp() }
@@ -333,7 +348,7 @@ final class ChatViewController: CanvasViewController {
         case .requestBan, .supportBan: screen.isVoting = false
         case .join:
             bar.isJoining = false
-            if problem == nil, bar.access == .joined, panel?.isOpen != true { bar.field.becomeFirstResponder() }
+            if problem == nil, bar.access == .joined, panel?.isOpen != true { bar.field.focus() }
         case .mute(let name): if problem == nil, room.log.muted.contains(name) { toast("@\(name) silenced", undo: name) }
         case .unmute: if problem == nil { hideToast() } else { panel?.close() }
         default: break
@@ -428,17 +443,17 @@ final class ChatViewController: CanvasViewController {
         bar.field.unmarkText()
         guard bar.isPaid else { return send() }
         isPaying = true
-        let text = bar.draft.text, wasEditing = bar.field.isFirstResponder
-        dialog = Dialog.show(in: view.window ?? view, title: "Send this message for 3 streetcred?", paragraphs: [[Markdown.Span(text: "Messages up to \(bar.terms.included) characters and 3 nonempty lines are included.")]], actions: [
+        let text = bar.draft.text, wasEditing = bar.field.hasFocus
+        dialog = Dialog.show(in: view.topmost, title: "Send this message for 3 streetcred?", paragraphs: [[Markdown.Span(text: "Messages up to \(bar.terms.included) characters and 3 nonempty lines are included.")]], actions: [
             Dialog.Action(title: "Keep editing") { [weak self] in
                 self?.isPaying = false
-                if wasEditing { self?.bar.field.becomeFirstResponder() }
+                if wasEditing { self?.bar.field.focus() }
             },
             Dialog.Action(title: "Send for", price: 3) { [weak self] in
                 self?.isPaying = false
                 guard let self, bar.draft.text == text else { return }
                 send()
-                if wasEditing { bar.field.becomeFirstResponder() }
+                if wasEditing { bar.field.focus() }
             },
         ], isChat: true)
     }
@@ -450,7 +465,7 @@ final class ChatViewController: CanvasViewController {
         guard bar.access == .reading, !bar.isJoining else { return }
         isPaying = true
         let cost = bar.terms.cost
-        dialog = Dialog.show(in: view.window ?? view, title: "Join Home chat for 8 hours?", paragraphs: [
+        dialog = Dialog.show(in: view.topmost, title: "Join Home chat for 8 hours?", paragraphs: [
             [Markdown.Span(text: "Pay "), Markdown.Span(text: "\(cost) streetcred", style: .bold), Markdown.Span(text: " to send messages, react and vote. After 8 hours you’ll return to read-only mode. There’s no automatic renewal.")],
             [Markdown.Span(text: "Long messages cost 3 extra streetcred and each ban vote costs 1. Anyone in the room can save a copy of the chat.")],
         ], actions: [Dialog.Action(title: "Keep reading") { [weak self] in self?.isPaying = false }, Dialog.Action(title: "Join for", price: cost) { [weak self] in
@@ -463,14 +478,14 @@ final class ChatViewController: CanvasViewController {
 
     private func openSilenced() {
         guard panel?.isOpen != true else { return }
-        let panel = ChatPanel(.silenced(room.log.muted.sorted()), in: view.window ?? view)
+        let panel = ChatPanel(.silenced(room.log.muted.sorted()), in: view.topmost)
         panel.choose = { [weak self] in _ = self?.room.send(.unmute($0)) }
         self.panel = panel
     }
 
     private func openProfile(_ row: ChatLog.Row) {
         guard panel?.isOpen != true, !row.name.isEmpty else { return }
-        let name = row.name, panel = ChatPanel(.profile(name: name, since: "Loading profile…", bio: ""), in: view.window ?? view)
+        let name = row.name, panel = ChatPanel(.profile(name: name, since: "Loading profile…", bio: ""), in: view.topmost)
         panel.choose = { [weak self] in self?.open(MZClient.site.appending(path: "u/" + $0)) }
         (self.panel, viewing) = (panel, row.id)
         Task { [weak self, weak panel] in
@@ -495,7 +510,7 @@ final class ChatViewController: CanvasViewController {
     private func answer(_ id: String) {
         guard let row = room.log[id], !row.name.isEmpty, bar.answer(row) else { return Haptics.fail(view) }
         Haptics.pick(view)
-        bar.field.becomeFirstResponder()
+        bar.field.focus()
         screen.light(id, for: 1.6)
         fade(1.6)
         canvas.requestRender()
@@ -583,7 +598,7 @@ final class ChatViewController: CanvasViewController {
             bar.showsHelp.toggle()
             if bar.showsHelp { bar.closeNames() }
         case "chat.formats": bar.showsHelp = false
-        case "chat.entry": bar.field.becomeFirstResponder()
+        case "chat.entry": bar.field.focus()
         case "chat.send": submit()
         case "source.go": if let lit = screen.lit { jump(lit.id, from: lit.mention?.row ?? "") }
         case "vote.source": if let source = screen.vote?.source { jump(source, from: "") }
@@ -604,7 +619,7 @@ final class ChatViewController: CanvasViewController {
 
     private func confirmRemoval(_ id: String) {
         guard let row = room.log[id], !row.name.isEmpty else { return }
-        let dialog = Dialog.show(in: view.window ?? view, title: "Remove this message from Home chat?", quote: "@\(row.name) · \(row.text)", paragraphs: [
+        let dialog = Dialog.show(in: view.topmost, title: "Remove this message from Home chat?", quote: "@\(row.name) · \(row.text)", paragraphs: [
             [Markdown.Span(text: "Everyone will see “Message removed” in place of the message, its author and its reactions. You can’t undo this.")],
         ], actions: [Dialog.Action(title: "Cancel") { [weak self] in self?.removing = nil }, Dialog.Action(title: "Remove message", isDanger: true) { [weak self] in
             self?.removing = nil
@@ -621,7 +636,7 @@ final class ChatViewController: CanvasViewController {
 
     private func confirmBan(_ name: String, _ action: ChatAction, _ rule: String) {
         guard !screen.isVoting else { return }
-        let dialog = Dialog.show(in: view.window ?? view, title: "Ban @\(name) from Home chat for 1 hour?", paragraphs: [
+        let dialog = Dialog.show(in: view.topmost, title: "Ban @\(name) from Home chat for 1 hour?", paragraphs: [
             [Markdown.Span(text: rule)],
             [Markdown.Span(text: "Everyone who votes pays "), Markdown.Span(text: "1 streetcred", style: .bold), Markdown.Span(text: ", even if the vote fails. You can’t take your vote back.")],
         ], actions: [Dialog.Action(title: "Cancel") { [weak self] in self?.asked = nil }, Dialog.Action(title: "Vote for", price: 1) { [weak self] in
@@ -642,7 +657,7 @@ final class ChatViewController: CanvasViewController {
             do {
                 guard let text = try await self?.room.transcript(news: self?.screen.showsNews == true), let self, !Task.isCancelled else { return }
                 let file = URL.temporaryDirectory.appending(path: ChatTranscript.name(.now))
-                try Data(text.utf8).write(to: file, options: .completeFileProtection)
+                try Data(text.utf8).write(to: file, options: .guarded)
                 export(file)
             } catch {
                 guard let self else { return }

@@ -1,5 +1,9 @@
 import MZCore
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import WebKit
 
 /// The site's own page, to log in or for what the app leaves to it.
@@ -31,17 +35,19 @@ final class LoginViewController: UIViewController, WKNavigationDelegate, WKHTTPC
     override func viewDidLoad() {
         super.viewDidLoad()
         title = "Macchina Zero"
-        isModalInPresentation = true
-        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in
-            self?.closed()
-            self?.dismiss(animated: true)
-        })
         webView.navigationDelegate = self
-        webView.isOpaque = false
-        webView.backgroundColor = UIColor { traits in
+        let paper = UIColor { traits in
             let paper = (traits.userInterfaceStyle == .dark ? Theme.dark : Theme.light).paper
             return UIColor(red: CGFloat(paper.x), green: CGFloat(paper.y), blue: CGFloat(paper.z), alpha: 1)
         }
+        #if os(iOS)
+        isModalInPresentation = true
+        navigationItem.leftBarButtonItem = UIBarButtonItem(systemItem: .close, primaryAction: UIAction { [weak self] _ in self?.close() })
+        webView.isOpaque = false
+        webView.backgroundColor = paper
+        #else
+        webView.underPageBackgroundColor = paper
+        #endif
         guard let path, let url = URL(string: path, relativeTo: MZClient.site), let cookie = Session.shared.cookie else {
             cookies.add(self)
             webView.load(URLRequest(url: MZClient.site.appending(path: "login")))
@@ -53,6 +59,20 @@ final class LoginViewController: UIViewController, WKNavigationDelegate, WKHTTPC
             cookies.add(self)
             webView.load(URLRequest(url: url))
         }
+    }
+
+    func close() {
+        closed()
+        dismiss(animated: true)
+    }
+
+    /// Under a bar that closes it.
+    var framed: UIViewController {
+        #if os(iOS)
+        UINavigationController(rootViewController: self)
+        #else
+        WebSheet(self)
+        #endif
     }
 
     private func check() {
@@ -83,7 +103,11 @@ final class LoginViewController: UIViewController, WKNavigationDelegate, WKHTTPC
     func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
         guard let url = action.request.url, ["http", "https", "tg"].contains(url.scheme?.lowercased()) else { return .allow }
         if url.host() != MZClient.site.host() {
+            #if os(iOS)
             await UIApplication.shared.open(url)
+            #else
+            UIApplication.shared.open(url)
+            #endif
             return .cancel
         }
         if action.targetFrame == nil {

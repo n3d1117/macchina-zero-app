@@ -1,5 +1,9 @@
 import MZCore
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import ZeroKitCore
 
 /// The site's account page: the avatar editor, the public profile, recent streetcred and security.
@@ -59,26 +63,32 @@ final class AccountScreen: CanvasPage {
         bio.placeholder = "A little about you"
         bio.limit = 320
         bio.isSingleLine = true
+        #if os(iOS)
         bio.returnKeyType = .next
-        bio.submitted = { [weak self] in _ = self?.website.becomeFirstResponder() }
-        bio.accessibilityLabel = "Bio"
-        bio.accessibilityIdentifier = "account.bio"
+        #endif
+        bio.submitted = { [weak self] in _ = self?.website.focus() }
+        bio.name("Bio")
+        bio.identify("account.bio")
         website.placeholder = "https://example.org"
         website.limit = 2048
         website.isSingleLine = true
+        #if os(iOS)
         website.keyboardType = .URL
         website.textContentType = .URL
         website.autocorrectionType = .no
         website.autocapitalizationType = .none
-        website.accessibilityLabel = "Website"
-        website.accessibilityIdentifier = "account.website"
+        #endif
+        website.name("Website")
+        website.identify("account.website")
+        #if os(iOS)
         website.returnKeyType = .done
+        #endif
         code.limit = 8
         // The number pad has no return key.
-        code.addAction(UIAction { [weak self] _ in
-            if let self, code.content.count == 8, let key = keys["telegram"], key.content.isEmpty { key.becomeFirstResponder() }
-        }, for: .editingChanged)
-        for (id, key) in keys { key.accessibilityIdentifier = "account.key." + id }
+        code.edited = { [weak self] in
+            if let self, code.content.count == 8, let key = keys["telegram"], key.content.isEmpty { key.focus() }
+        }
+        for (id, key) in keys { key.identify("account.key." + id) }
         for field in fields { field.isHidden = true }
     }
 
@@ -137,11 +147,11 @@ final class AccountScreen: CanvasPage {
 
     // MARK: Layout
 
-    private static let top = Pen.toolbarHeight(community: false, tabs: false)
+    private var top: CGFloat { Pen.toolbarHeight(zoom, community: false, tabs: false) }
     var button: CGFloat { (zoom(14) * 1.35 + 20).rounded() }
 
     private func build(_ page: AccountPage, _ width: CGFloat) -> FormLayout {
-        var form = FormLayout(zoom, width: width - 28)
+        var form = FormLayout(zoom, x: zoom.gutter, width: zoom.column(width))
         (icons, coins, taps, portrait, table) = ([], [], [], nil, nil)
         (ends, sections) = ([:], [:])
         form.flow.y = 17
@@ -454,7 +464,7 @@ final class AccountScreen: CanvasPage {
     private func key(_ id: String, _ form: inout FormLayout) {
         guard let field = keys[id] else { return }
         form.flow.y += 14
-        label(field.accessibilityLabel ?? "", &form)
+        label(field.label, &form)
         form.field(field, height: zoom(16) * 1.45 + 20)
     }
 
@@ -497,7 +507,7 @@ final class AccountScreen: CanvasPage {
             let shown = form?.fields.map(\.field) ?? []
             for field in fields { field.isHidden = !shown.contains { $0 === field } }
         }
-        let y = safeArea.top + Self.top
+        let y = safeArea.top + self.top
         origin = y
         form?.place(y: y)
         editor?.place(y: y + editorTop)
@@ -508,12 +518,12 @@ final class AccountScreen: CanvasPage {
 
     func buildScene(ctx: RenderContext, viewportPt: CGSize, safeArea: UIEdgeInsets, scale: Float, isLightMode: Bool, activeTouchPt: CGPoint?, pressedID: String?) {
         draw(ctx, viewportPt, top: safeArea.top - scrollView.contentOffset.y, isLightMode: isLightMode, pressedID: pressedID)
-        let offset = scrollView.contentOffset.y, past = Float(min(1, max(0, (offset - Self.top) / 30)))
+        let offset = scrollView.contentOffset.y, past = Float(min(1, max(0, (offset - self.top) / 30)))
         Masthead.edge(ctx, safeArea: safeArea, offset: offset, tint: Theme.night + (ctx.clearColor - Theme.night) * past)
     }
 
     func draw(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?) {
-        let pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark, pressed: pressedID), width = viewportPt.width, y = top + Self.top
+        let pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark, pressed: pressedID), width = viewportPt.width, y = top + self.top
         ctx.clearColor = pen.theme.paper
         if top > 0 { pen.fill(CGRect(x: 0, y: 0, width: width, height: top), Theme.night) }
         if y > -pen.margin { pen.toolbar(width: width, y: top, zoom: zoom, toolbar) }
@@ -536,7 +546,7 @@ final class AccountScreen: CanvasPage {
     }
 
     var toolbar: Toolbar { Toolbar(showsTabs: false) }
-    var chromeHeight: CGFloat { Self.top }
+    var chromeHeight: CGFloat { self.top }
 
     private func url(_ id: String) -> URL? { table?.table.url(id) ?? form?.flow.ink.links.first { "link.\($0.id)" == id }?.url }
 

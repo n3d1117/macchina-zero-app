@@ -1,6 +1,10 @@
 import CoreText
 import MZCore
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import ZeroKitCore
 
 nonisolated enum ThreadBatch: @unchecked Sendable {
@@ -18,6 +22,10 @@ nonisolated struct LeadBody {
     let zoom: Zoom
     let ink: Ink
     let height: CGFloat
+
+    /// The text lines up under the title once there is room.
+    static func x(_ zoom: Zoom) -> CGFloat { zoom.isWide ? zoom.icon(57) : 14 }
+    static func measure(_ width: CGFloat, _ zoom: Zoom) -> CGFloat { zoom.isWide ? zoom.measure(width - x(zoom) - 25) : width - 28 }
 }
 
 nonisolated struct Ink {
@@ -251,6 +259,7 @@ nonisolated struct CommentLayout {
     let avatar: String?
     var portrait: (source: Avatar, image: CGImage?)?
     let rowX, contentX, right: CGFloat
+    var measure: CGFloat { zoom.measure(right - contentX) }
     var heading = Ink()
     var headingHeight: CGFloat = 0
     var parent: (rect: CGRect, id: Int)?
@@ -295,7 +304,7 @@ nonisolated struct ThreadLayout {
 
     func body(_ markdown: String) -> LeadBody {
         var flow = Flow(zoom)
-        flow.blocks(Markdown.parse(markdown, story: true), x: 14, width: width - 28)
+        flow.blocks(Markdown.parse(markdown, story: true), x: LeadBody.x(zoom), width: LeadBody.measure(width, zoom))
         return LeadBody(markdown: markdown, zoom: zoom, ink: flow.ink, height: flow.y)
     }
 
@@ -305,28 +314,29 @@ nonisolated struct ThreadLayout {
     }
 
     mutating func comments(_ comments: [Comment]) -> [CommentLayout] {
-        let deepest = max(0, Int((width - 11 - zoom.icon(40) - zoom(200)) / 20))
+        let indent: CGFloat = zoom.isWide ? 32 : 20, edge: CGFloat = zoom.isWide ? 19 : 3, margin: CGFloat = zoom.isWide ? 22 : 8
+        let deepest = max(0, Int((width - edge - margin - zoom.icon(40) - zoom(zoom.isWide ? 448 : 200)) / indent))
         return comments.map { c in
             let live = c.status == .live
             if live, let name = c.author?.name { names[c.id] = name }
-            let rowX = 3 + 20 * CGFloat(min(c.depth, deepest))
+            let rowX = edge + indent * CGFloat(min(c.depth, deepest))
             var row = CommentLayout(
                 comment: c, zoom: zoom,
                 id: c.id, depth: c.depth, live: live, label: label(c), score: String(c.score),
                 avatar: live ? c.author?.avatar.map { "avatar\($0.hashValue)" } : "deleted",
                 portrait: live ? c.author?.avatar.map { ($0, PixelArt.avatar($0, size: zoom.icon(30), scale: scale)) } : nil,
-                rowX: rowX, contentX: rowX + zoom.icon(40), right: width - 8)
+                rowX: rowX, contentX: rowX + zoom.icon(40), right: width - margin)
             heading(c, into: &row)
             var flow = Flow(zoom)
             if live {
-                flow.blocks(Markdown.parse(c.markdown, story: false), x: row.contentX, width: row.right - row.contentX)
+                flow.blocks(Markdown.parse(c.markdown, story: false), x: row.contentX, width: row.measure)
             } else {
                 let text = switch c.status {
                 case .moderated: "this comment was hidden by a moderator"
                 case .deleted: "this comment was deleted"
                 default: "this comment is unavailable"
                 }
-                flow.line([Markdown.Span(text: text)], x: row.contentX, width: row.right - row.contentX, tone: .muted, role: .italic)
+                flow.line([Markdown.Span(text: text)], x: row.contentX, width: row.measure, tone: .muted, role: .italic)
             }
             row.body = flow.ink
             row.bodyHeight = flow.y

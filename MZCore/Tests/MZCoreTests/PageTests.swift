@@ -183,6 +183,16 @@ struct MemberTests {
         #expect(story.url == "https://a.it")
         #expect(story.domain == "a.it")
     }
+
+    @Test func threadsKeepTheDomainOfTheirAddress() throws {
+        let source = #"<a class="story-source" href="https://www.a.it/b?c"><span dir="ltr">https://www.a.it/b?c</span><b>Open ↗</b></a>"#
+        for link in ["https://www.a.it/b?c", "https://me:x@www.a.it:8443/b", "https://[2001:db8::1]:8443/b", "/item/1/t"] {
+            let html = "<main id=\"main\">" + story(1).replacing(#"href="https://a.it">t</a>"#, with: #"href="\#(link)">t</a>"# + source)
+            let story = try #require(try MZParser.feed(Array(html.utf8)).stories.first)
+            #expect(story.url == (link.hasPrefix("/") ? "https://www.a.it/b?c" : link))
+            #expect(story.domain == (link.contains("[") ? "[2001:db8::1]" : "a.it"))
+        }
+    }
 }
 
 struct PageTests {

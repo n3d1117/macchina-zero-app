@@ -1,8 +1,13 @@
 import MZCore
+#if os(macOS)
+import AppKit
+import ZeroKitMac
+#else
 import SafariServices
 import UIKit
-import ZeroKitCore
 import ZeroKitIOS
+#endif
+import ZeroKitCore
 
 protocol CanvasPage: ZeroKitIOSPageController {
     func draw(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?)
@@ -77,6 +82,7 @@ extension Menu.Item {
     }
 }
 
+#if os(iOS)
 final class CanvasScrollView: UIScrollView {
     var target: (CGPoint) -> UIView? = { _ in nil }
     let code = CodeScroll()
@@ -89,16 +95,16 @@ final class CanvasScrollView: UIScrollView {
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
-    /// The least height a tab needs to keep the shared chrome where its sibling had it, however short its content.
-    private var least: CGFloat = 0
+    /// The least offset a tab needs to keep the shared chrome where its sibling had it, however short its content.
+    private var least: CGFloat?
 
     func reach(_ offset: CGFloat) {
-        least = max(least, offset + bounds.height)
+        least = max(least ?? offset, offset)
         fit(contentSize)
     }
 
     func fit(_ size: CGSize) {
-        let size = CGSize(width: size.width, height: max(size.height, least))
+        let size = CGSize(width: size.width, height: max(size.height, least.map { $0 + bounds.height } ?? 0))
         if contentSize != size { contentSize = size }
     }
 
@@ -133,21 +139,31 @@ final class CanvasScrollView: UIScrollView {
     }
 }
 
-class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRecognizerDelegate, UIContextMenuInteractionDelegate, SFSafariViewControllerDelegate, ZeroKitIOSPageController {
+extension CanvasViewController: UIGestureRecognizerDelegate, UIContextMenuInteractionDelegate, SFSafariViewControllerDelegate {}
+#endif
+
+class CanvasViewController: UIViewController, UIScrollViewDelegate, ZeroKitIOSPageController {
     let canvas = try! ZeroKitIOSCanvasView { name, size, _, scale in
         MainActor.assumeIsolated { Sprites.rasterize(name, size, scale) }
     }
+    #if os(iOS)
     let scrollView = CanvasScrollView()
+    #else
+    let scrollView = CanvasScrollView(content: PageContent())
+    var press: Press?
+    #endif
     let pager = Pager()
     private(set) var tabs: Tabs?
     private(set) var tabIndex = 0
-    private let textHost = TextHost()
+    let textHost = TextHost()
+    #if os(iOS)
     private var highlight: Task<Void, Never>?
     private var flash: Task<Void, Never>?
     private var isFlashing = false
     private var touchedWhileGliding = false
     private var touchedWhileSelecting = false
     private var menuRegions: [String] = []
+    #endif
     private var opening: Task<Void, Never>?
     private var isSubscribing = false
     let refresher = Refresher()
@@ -158,7 +174,9 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     var address: String? { nil }
     var isSelecting: Bool { textHost.hasSelection }
 
+    #if os(iOS)
     override var preferredStatusBarStyle: UIStatusBarStyle { .lightContent }
+    #endif
 
     override func loadView() { view = canvas }
 
@@ -167,6 +185,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         canvas.controller = self
         canvas.rendersOnChangeOnly = true
         if tabs == nil { _ = siblings() }
+        #if os(iOS)
         pager.allows = { [weak self] in self?.pages($0) ?? false }
         pager.began = { [weak self] in
             guard let self else { return }
@@ -186,8 +205,19 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
             scrollView.showsVerticalScrollIndicator = true
             if $0 != tabIndex { tabs?.show($0, from: self) }
         }
+        #endif
         scrollView.delegate = self
         scrollView.alwaysBounceVertical = true
+        scrollView.addSubview(textHost)
+        scrollView.addSubview(scrollView.code)
+        scrollView.code.moved = { [weak self] in self?.codeMoved($0, to: $1) }
+        view.addSubview(pager)
+        pager.addSubview(scrollView)
+        #if os(macOS)
+        scrollView.addSubview(scrollView.menuList)
+        scrollView.menuList.moved = { [weak self] in self?.canvas.requestRender() }
+        wire()
+        #else
         scrollView.contentInsetAdjustmentBehavior = .never
         scrollView.automaticallyAdjustsScrollIndicatorInsets = false
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapped))
@@ -196,24 +226,24 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         scrollView.touched = { [weak self] in self?.touched($0) }
         scrollView.addInteraction(UIContextMenuInteraction(delegate: self))
         scrollView.target = { [weak self] in self?.textTarget(at: $0) }
-        scrollView.addSubview(textHost)
-        scrollView.addSubview(scrollView.code)
         scrollView.addGestureRecognizer(scrollView.code.panGestureRecognizer)
         scrollView.addSubview(scrollView.menu)
         scrollView.addGestureRecognizer(scrollView.menu.panGestureRecognizer)
         scrollView.menu.canvas = canvas
         scrollView.menu.moved = { [weak self] in self?.canvas.requestRender() }
         scrollView.code.find = { [weak self] in self?.code(at: $0) }
-        scrollView.code.moved = { [weak self] in self?.codeMoved($0, to: $1) }
-        view.addSubview(pager)
-        pager.addSubview(scrollView)
+        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: CanvasViewController, _) in self.measure() }
+        scrollView.addGestureRecognizer(UIHoverGestureRecognizer(target: self, action: #selector(hovered)))
         canvas.onAccessibilityScroll = { [weak self] in self?.scroll($0) ?? false }
+        #endif
         canvas.onAccessibilityFocus = { [weak self] in self?.reveal($0) }
         canvas.accessibilityActions = { [weak self] in self?.accessibilityActions(for: $0) ?? [] }
         NotificationCenter.default.addObserver(self, selector: #selector(voteChanged), name: Votes.changed, object: nil)
+        #if os(iOS)
         for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardWillHideNotification] {
             NotificationCenter.default.addObserver(self, selector: #selector(keyboardMoved), name: name, object: nil)
         }
+        #endif
         NotificationCenter.default.addObserver(self, selector: #selector(postChanged), name: Self.postsChanged, object: nil)
         NotificationCenter.default.addObserver(self, selector: #selector(viewerChanged), name: Session.viewerChanged, object: nil)
     }
@@ -249,28 +279,59 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         pager.frame = view.bounds
         pager.fit(view.bounds.size)
         scrollView.frame = CGRect(origin: CGPoint(x: CGFloat(tabIndex) * view.bounds.width, y: 0), size: view.bounds.size)
-        scrollView.verticalScrollIndicatorInsets = view.safeAreaInsets
+        scrollView.verticalScrollIndicatorInsets = UIEdgeInsets(top: view.safeAreaInsets.top, left: 0, bottom: view.safeAreaInsets.bottom, right: 0)
+        #if os(macOS)
+        scrollView.overlap = view.safeAreaInsets.top + 24
+        #endif
+        measure()
     }
+
+    override func viewIsAppearing(_ animated: Bool) {
+        super.viewIsAppearing(animated)
+        measure()
+    }
+
+    /// The text size and the width the page is laid out for.
+    var fit: Zoom { Zoom(traitCollection, width: view.bounds.width) }
+    private var fitted: Zoom?
+
+    private func measure() {
+        guard view.bounds.width > 0, case let fit = fit, fit != fitted else { return }
+        fitted = fit
+        resized()
+        canvas.requestRender()
+    }
+
+    /// The text size or the width changed.
+    func resized() {}
 
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         Session.shared.touch()
         canvas.requestRender()
         (navigationController as? Navigation)?.masthead.update()
+        #if os(iOS)
         if refreshes { refresher.pulled(-scrollView.contentOffset.y, dragging: scrollView.isTracking) }
+        #else
+        hoverAgain()
+        #endif
         acknowledge()
     }
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         revealComments = false
         canvas.pressedID = nil
+        #if os(iOS)
         if refreshes { refresher.prepare() }
+        #endif
     }
 
+    #if os(iOS)
     func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>) {
         guard refreshes, refresher.release() else { return }
         startRefresh()
         targetContentOffset.pointee.y = -refresher.rest
     }
+    #endif
 
     // MARK: Refresh
 
@@ -289,17 +350,23 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         }
     }
 
-    override func accessibilityPerformMagicTap() -> Bool {
+    func reload() -> Bool {
         guard refreshes, refresher.release(force: true) else { return false }
         startRefresh()
         scrollView.setContentOffset(CGPoint(x: 0, y: -refresher.rest), animated: true)
         return true
     }
 
+    #if os(iOS)
+    override func accessibilityPerformMagicTap() -> Bool { reload() }
+    #endif
+
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
+        #if os(iOS)
         traitOverrides.remove(UITraitDisplayScale.self)
         traitOverrides.remove(UITraitPreferredContentSizeCategory.self)
+        #endif
     }
 
     override func didMove(toParent parent: UIViewController?) {
@@ -323,8 +390,10 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     /// Readies a sibling tab off screen, so it can be drawn mid-swipe.
     func prefetch(like page: CanvasViewController) {
+        #if os(iOS)
         traitOverrides.displayScale = page.traitCollection.displayScale
         traitOverrides.preferredContentSizeCategory = page.traitCollection.preferredContentSizeCategory
+        #endif
         view.frame = page.view.bounds
         view.layoutIfNeeded()
         begin(from: page)
@@ -332,6 +401,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     func begin(from page: CanvasViewController) {}
 
+    #if os(iOS)
     private func pages(_ pan: UIPanGestureRecognizer) -> Bool {
         guard jump == nil, !textHost.hasSelection, !scrollView.code.claims(pan), swipesTabs(pan) else { return false }
         return !(tabIndex == 0 && pan.velocity(in: view).x > 0 && (navigationController?.viewControllers.count ?? 0) > 1)
@@ -344,6 +414,8 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         guard !pager.isMoving, let page else { return true }
         return pan.location(in: view).y - pan.translation(in: view).y >= view.safeAreaInsets.top + page.chromeBottom - scrollView.contentOffset.y
     }
+
+    #endif
 
     /// Scrolls a sibling so the shared chrome sits exactly where it does here: matched while the chrome shows, else past it and the collapsed masthead.
     func align(_ other: CanvasViewController) {
@@ -364,6 +436,9 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     func slide(to i: Int) {
         guard let tabs, jump == nil, !pager.isMoving, let next = tabs.page(i, from: self) else { return }
         cancelOpening()
+        #if os(macOS)
+        tabs.show(i, from: self)
+        #else
         guard !UIAccessibility.isReduceMotionEnabled else { return tabs.show(i, from: self) }
         highlight?.cancel()
         canvas.pressedID = nil
@@ -372,6 +447,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         align(next)
         jump = (tabIndex, i, 0)
         canvas.requestRender()
+        #endif
     }
 
     private var isSliding: Bool { jump != nil || (tabs != nil && pager.isMoving) }
@@ -422,6 +498,9 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         guard isSliding else {
             page.buildScene(ctx: ctx, viewportPt: viewportPt, safeArea: safeArea, scale: scale, isLightMode: isLightMode, activeTouchPt: activeTouchPt, pressedID: pressedID)
             if refreshes { refresher.draw(ctx, width: viewportPt.width, top: safeArea.top, pull: -scrollView.contentOffset.y, scale: scale) }
+            #if os(macOS)
+            drawSelection(ctx)
+            #endif
             return
         }
         let width = viewportPt.width, screen = CGRect(origin: .zero, size: viewportPt), slide = slide, offset = scrollView.contentOffset.y
@@ -452,6 +531,8 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         case "inbox": show(Self.inbox)
         case "submit": submit()
         case "chat": show("/chat")
+        case _ where id.hasPrefix("nav."):
+            if let n = Int(id.dropFirst(4)) { switchTab(["/", "/new", "/comments", "/communities"][n]) }
         default: page?.handleTap(id: id, pointPt: pointPt)
         }
     }
@@ -482,6 +563,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     // MARK: Touch
 
+    #if os(iOS)
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         touchedWhileGliding = scrollView.isDecelerating || isSliding || scrollView.code.isDecelerating || scrollView.code.stopped == touch.timestamp || scrollView.stopped == touch.timestamp
         touchedWhileSelecting = textHost.hasSelection
@@ -491,11 +573,13 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
         other is UITapGestureRecognizer && other.view === textHost
     }
+    #endif
 
-    private func hit(_ point: CGPoint) -> HitRegion? { canvas.lastScene?.hitTest(pointPt: point) }
+    func hit(_ point: CGPoint) -> HitRegion? { canvas.lastScene?.hitTest(pointPt: point) }
 
-    private func region(_ point: CGPoint) -> HitRegion? { hit(point) ?? canvas.lastScene?.hitTest(pointPt: point, includeNonInteractive: true) }
+    func region(_ point: CGPoint) -> HitRegion? { hit(point) ?? canvas.lastScene?.hitTest(pointPt: point, includeNonInteractive: true) }
 
+    #if os(iOS)
     @objc private func tapped(_ tap: UITapGestureRecognizer) {
         guard !touchedWhileGliding else { return }
         if touchedWhileSelecting || textHost.hasSelection { return textHost.clear() }
@@ -530,8 +614,17 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         }
     }
 
+    @objc private func hovered(_ hover: UIHoverGestureRecognizer) {
+        guard !isFlashing else { return }
+        let isOver = hover.state == .began || hover.state == .changed
+        let id = isOver && !scrollView.isDragging && !scrollView.isDecelerating ? hit(hover.location(in: canvas))?.id : nil
+        if canvas.pressedID != id { canvas.pressedID = id }
+    }
+    #endif
+
     // MARK: Selection
 
+    #if os(iOS)
     private func textTarget(at point: CGPoint) -> UIView? {
         guard !scrollView.isDragging, !scrollView.isDecelerating, !textHost.hasSelection,
               let region = region(scrollView.convert(point, to: canvas)), !region.isInteractive,
@@ -541,6 +634,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         textHost.frame = body.frame
         return textHost
     }
+    #endif
 
     private func code(_ id: String, _ matches: (Int, CGRect) -> Bool) -> CodeBlock? {
         guard let body = page?.selectable(id) else { return nil }
@@ -551,8 +645,8 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         return nil
     }
 
-    private func code(at point: CGPoint) -> CodeBlock? {
-        region(scrollView.convert(point, to: canvas)).flatMap { code($0.id) { $1.contains(point) } }
+    func code(at point: CGPoint) -> CodeBlock? {
+        region(scrollView.space.convert(point, to: canvas)).flatMap { code($0.id) { $1.contains(point) } }
     }
 
     private func codeMoved(_ block: CodeBlock, to offset: CGFloat) {
@@ -698,7 +792,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     private func askRules() {
         guard let rules = unansweredRules, Self.rulesDialog == nil, view.window != nil, let navigationController, navigationController.topViewController === self else { return }
         let paragraphs = rules.paragraphs.map { $0.map { Markdown.Span(text: $0.text, style: $0.isBold ? .bold : [], link: $0.link.flatMap { URL(string: $0, relativeTo: MZClient.site)?.absoluteURL }) } }
-        Self.rulesDialog = Dialog.show(in: navigationController.view, title: rules.title, paragraphs: paragraphs, actions: [Dialog.Action(title: "Not now") { [weak self] in self?.unansweredRules = nil }, Dialog.Action(title: rules.button) { [weak self] in
+        Self.rulesDialog = Dialog.show(in: navigationController.stage, title: rules.title, paragraphs: paragraphs, actions: [Dialog.Action(title: "Not now") { [weak self] in self?.unansweredRules = nil }, Dialog.Action(title: rules.button) { [weak self] in
             self?.unansweredRules = nil
             Task {
                 do {
@@ -726,10 +820,10 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         }
     }
 
-    func logIn() { present(UINavigationController(rootViewController: LoginViewController()), animated: true) }
+    func logIn() { present(LoginViewController().framed, animated: true) }
 
     func confirmLogOut() {
-        Dialog.show(in: view.window ?? view, title: "Log out?", paragraphs: [[Markdown.Span(text: "You’ll need your access key to log in again.")]],
+        Dialog.show(in: view.topmost, title: "Log out?", paragraphs: [[Markdown.Span(text: "You’ll need your access key to log in again.")]],
                     actions: [Dialog.Action(title: "Cancel"), Dialog.Action(title: "Log out") { [weak self] in
                         self?.navigationController?.popToRootViewController(animated: true)
                         Session.shared.logOut()
@@ -797,13 +891,21 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         super.viewWillDisappear(animated)
         view.endEditing(true)
         Dropdown.open = nil
+        #if os(macOS)
+        press?.scrolling?.invalidate()
+        press = nil
+        #endif
     }
 
     // MARK: Keyboard
 
+    /// Whether the page makes room for the keyboard by scrolling further.
+    var insetsKeyboard: Bool { true }
+
     /// How much of the page the keyboard covers.
     private(set) var covered: CGFloat = 0
 
+    #if os(iOS)
     @objc private func keyboardMoved(_ note: Notification) {
         guard isViewLoaded, let window = view.window, let frame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue else { return }
         let local = view.convert(window.convert(frame, from: window.screen.coordinateSpace), from: window), isShown = note.name != UIResponder.keyboardWillHideNotification
@@ -816,8 +918,6 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         canvas.requestRender()
     }
 
-    /// Whether the page makes room for the keyboard by scrolling further.
-    var insetsKeyboard: Bool { true }
 
     /// UIKit would animate the fields to a new offset at once, ahead of what Metal draws. A scroll moves both.
     private func inset(_ bottom: CGFloat) {
@@ -829,13 +929,14 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         let limit = max(0, scrollView.contentSize.height + bottom - scrollView.bounds.height)
         if offset.y > limit, !scrollView.isTracking { scrollView.setContentOffset(CGPoint(x: 0, y: limit), animated: true) }
     }
+    #endif
 
     /// The field being edited, and as much below it as should stay in view, in the scroll view's coordinates.
     var typing: (field: any FormField, bottom: CGFloat)? { nil }
 
     /// Puts a form's field on this page. Sibling pages share one form, which follows the page on screen.
     func host(_ composer: Composer) {
-        guard composer.field.superview !== scrollView else { return }
+        guard composer.field.superview !== scrollView.space else { return }
         composer.field.edited()
         composer.changed = { [weak self] in self?.formChanged() }
         composer.ticked = { [weak self] in self?.canvas.requestRender() }
@@ -844,9 +945,11 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     func host(_ field: any FormField) {
         scrollView.addSubview(field)
+        #if os(iOS)
         // A sheet can't be dragged down while the keyboard follows the finger.
         scrollView.keyboardDismissMode = navigationController is Sheet ? .onDrag : .interactive
-        canvas.accessibleViews = scrollView.subviews.filter { $0 is any FormField || $0 is UISlider }
+        #endif
+        canvas.accessibleViews = scrollView.space.subviews.filter { $0 is any FormField || $0 is UISlider }
         field.moved = { [weak self] in
             // The form grows first, so the caret is measured where it ends up.
             self?.canvas.renderNow()
@@ -856,7 +959,9 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
 
     func formChanged() { canvas.requestRender() }
 
+    #if os(iOS)
     func keyboardChanged(_ duration: TimeInterval, _ options: UIView.AnimationOptions) { navigationController?.view.setNeedsLayout() }
+    #endif
 
     func edit(_ post: Post) { present(FormViewController.sheet(.edit(post), over: self), animated: true) }
 
@@ -869,7 +974,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     }
 
     func revealCaret(animated: Bool = false) {
-        guard let (field, bottom) = typing, let caret = field.caret(in: scrollView), !scrollView.isTracking else { return }
+        guard let (field, bottom) = typing, let caret = field.caret(in: scrollView.space), !scrollView.isTracking else { return }
         let top = scrollView.contentOffset.y + view.safeAreaInsets.top + 8, floor = scrollView.contentOffset.y + view.bounds.height - max(covered, view.safeAreaInsets.bottom) - 8
         var delta: CGFloat = 0
         // A form that fits stays whole, with its buttons. Otherwise the caret leads.
@@ -900,21 +1005,31 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
     func browse(_ url: URL) {
         guard presentedViewController == nil else { return }
         if ["http", "https"].contains(url.scheme?.lowercased()) {
+            #if os(iOS)
             let safari = SFSafariViewController(url: url)
             safari.delegate = self
             present(safari, animated: true)
+            #else
+            UIApplication.shared.open(url)
+            #endif
         } else {
             UIApplication.shared.open(url)
         }
     }
 
+    #if os(iOS)
     func safariViewControllerDidFinish(_ controller: SFSafariViewController) { Session.shared.opened() }
+    #endif
 
     func share(_ url: URL, from id: String) {
+        #if os(macOS)
+        share(url, at: frame(of: id) ?? CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1))
+        #else
         let sheet = UIActivityViewController(activityItems: [url], applicationActivities: nil)
         sheet.popoverPresentationController?.sourceView = view
         sheet.popoverPresentationController?.sourceRect = frame(of: id) ?? view.bounds
         present(sheet, animated: true)
+        #endif
     }
 
     // MARK: Replies
@@ -972,6 +1087,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         return rect?.isEmpty == false ? rect : nil
     }
 
+    #if os(iOS)
     private func preview(of ids: [String]) -> (view: UIView, rect: CGRect)? {
         guard let page, var rect = fullFrame(of: ids) else { return nil }
         let room = view.bounds.inset(by: view.safeAreaInsets), height = min(rect.height, room.height)
@@ -989,8 +1105,9 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         imageView.frame.size = rect.size
         return (imageView, rect)
     }
+    #endif
 
-    private func title(_ item: Menu.Item) -> (title: String, symbol: String) {
+    func title(_ item: Menu.Item) -> (title: String, symbol: String) {
         switch item {
         case .open: ("Open", "text.bubble")
         case .copyLink: ("Copy Link", "link")
@@ -1001,7 +1118,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         }
     }
 
-    private func run(_ item: Menu.Item, from id: String) {
+    func run(_ item: Menu.Item, from id: String) {
         switch item {
         case .open: page?.handleTap(id: id, pointPt: .zero)
         case .copyLink(let url): UIPasteboard.general.url = url
@@ -1015,6 +1132,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         canvas.requestRender()
     }
 
+    #if os(iOS)
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
         guard !textHost.hasSelection, let region = region(interaction.location(in: canvas)), let menu = page?.menu(for: region.id),
               region.isInteractive || page?.selectable(region.id)?.contains(interaction.location(in: scrollView)) != true else { return nil }
@@ -1047,9 +1165,11 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         let center = canvas.convert(CGPoint(x: rect.midX, y: rect.midY), to: scrollView)
         return UITargetedPreview(view: preview, parameters: parameters, target: UIPreviewTarget(container: scrollView, center: center))
     }
+    #endif
 
     // MARK: VoiceOver
 
+    #if os(iOS)
     private func accessibilityActions(for id: String) -> [UIAccessibilityCustomAction] {
         (page?.menu(for: id)?.items ?? []).compactMap { item in
             if case .open = item { return nil }
@@ -1059,6 +1179,18 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
             }
         }
     }
+
+    #else
+    private func accessibilityActions(for id: String) -> [NSAccessibilityCustomAction] {
+        (page?.menu(for: id)?.items ?? []).compactMap { item in
+            if case .open = item { return nil }
+            return NSAccessibilityCustomAction(name: title(item).title) { [weak self] in
+                self?.run(item, from: id)
+                return true
+            }
+        }
+    }
+    #endif
 
     /// The part of the screen that scrolls clear of the bars.
     var readable: CGRect { view.bounds.inset(by: view.safeAreaInsets) }
@@ -1072,6 +1204,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         return true
     }
 
+    #if os(iOS)
     private func scroll(_ direction: UIAccessibilityScrollDirection) -> Bool {
         if direction == .left || direction == .right {
             guard let tabs, case let i = tabIndex + (direction == .left ? 1 : -1), tabs.paths.indices.contains(i) else { return false }
@@ -1087,6 +1220,7 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, UIGestureRec
         if moved { UIAccessibility.post(notification: .pageScrolled, argument: nil) }
         return moved
     }
+    #endif
 
     /// Whether what VoiceOver moved to scrolls with the page.
     func scrolls(_ rect: CGRect) -> Bool { true }

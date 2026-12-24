@@ -1,5 +1,9 @@
 import MZCore
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import ZeroKitCore
 
 /// The box to write in at the foot of Home chat, with the names it suggests above it.
@@ -16,7 +20,7 @@ final class ChatBar {
             guard access != oldValue else { return }
             field.isEditable = access == .joined
             if access != .joined {
-                field.resignFirstResponder()
+                field.unfocus()
                 closeNames()
                 showsHelp = false
             }
@@ -94,10 +98,12 @@ final class ChatBar {
         field.leading = 22 / 16
         field.sends = true
         field.textContainerInset = .zero
+        #if os(iOS)
         field.returnKeyType = .send
         field.enablesReturnKeyAutomatically = true
-        field.accessibilityLabel = "Message Home"
-        field.accessibilityIdentifier = "chat.field"
+        #endif
+        field.name("Message Home")
+        field.identify("chat.field")
         field.edited = { [weak self] in
             guard let self else { return }
             draft.edit(field.content)
@@ -115,7 +121,7 @@ final class ChatBar {
     // MARK: Names
 
     func suggest() {
-        guard field.isFirstResponder, field.markedTextRange == nil, field.selectedRange.length == 0, field.content == draft.text,
+        guard field.hasFocus, field.markedTextRange == nil, field.selectedRange.length == 0, field.content == draft.text,
               let prefix = ChatDraft.prefix(in: draft.text, at: field.selectedRange.location) else {
             (completing, speakers) = (nil, [])
             return
@@ -240,7 +246,7 @@ final class ChatBar {
         }
         if access == .reading { drawAccess(pen, chat, frames, top: top, zoom: zoom) }
         guard showsBox else { return }
-        let entry = frames.entry.offsetBy(dx: 0, dy: top), isFocused = field.isFirstResponder
+        let entry = frames.entry.offsetBy(dx: 0, dy: top), isFocused = field.hasFocus
         pen.fill(entry, isFocused ? chat.active : chat.border)
         pen.fill(entry.insetBy(dx: isFocused ? 2 : 1, dy: isFocused ? 2 : 1), chat.paper)
         pen.hit("chat.entry", entry, z: 1, highlights: false)
@@ -312,6 +318,7 @@ final class ChatBar {
     }
 }
 
+#if os(iOS)
 extension TextArea {
     /// A hardware keyboard sends with Return, so a new line takes Shift.
     override var keyCommands: [UIKeyCommand]? {
@@ -323,3 +330,4 @@ extension TextArea {
 
     @objc private func breakLine() { newLine() }
 }
+#endif

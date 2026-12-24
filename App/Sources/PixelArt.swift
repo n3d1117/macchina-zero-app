@@ -1,6 +1,10 @@
 import CoreGraphics
 import MZCore
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import ZeroKitCore
 
 nonisolated enum Icon: String {

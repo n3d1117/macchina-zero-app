@@ -1,7 +1,12 @@
 import MZCore
+#if os(macOS)
+import AppKit
+import ZeroKitMac
+#else
 import UIKit
-import ZeroKitCore
 import ZeroKitIOS
+#endif
+import ZeroKitCore
 
 nonisolated struct CommunitiesLayout {
     struct Entry {
@@ -28,7 +33,7 @@ nonisolated struct CommunitiesLayout {
 
     init(_ page: CommunitiesPage, guest: Bool, width: CGFloat, zoom: Zoom, now: Int) {
         self.zoom = zoom
-        let x: CGFloat = 14, room = width - 28
+        let x = zoom.gutter, room = zoom.column(width)
         var flow = Flow(zoom)
         func span(_ text: String, bold: Bool = false, link: URL? = nil) -> Markdown.Span {
             Markdown.Span(text: text, style: bold ? .bold : [], link: link)
@@ -149,7 +154,7 @@ final class CommunitiesScreen: CanvasPage {
 
     func fail() { (failed, isRetrying) = (true, false) }
 
-    private static let top = Pen.toolbarHeight(community: false)
+    private var top: CGFloat { Pen.toolbarHeight(zoom, community: false) }
 
     private func prepare() {
         guard let fresh = incoming else { return }
@@ -164,7 +169,7 @@ final class CommunitiesScreen: CanvasPage {
         let old = layout, offset = scrollView.contentOffset.y
         layout = fresh
         incoming = nil
-        if let old, old.zoom != fresh.zoom, offset > 0 { scrollView.contentOffset.y = offset * (fresh.height + Self.top) / (old.height + Self.top) }
+        if let old, old.zoom != fresh.zoom, offset > 0 { scrollView.contentOffset.y = offset * (fresh.height + self.top) / (old.height + self.top) }
     }
 
     private var message: String? {
@@ -175,7 +180,7 @@ final class CommunitiesScreen: CanvasPage {
     func step(dt: Float, viewportPt: CGSize, safeArea: UIEdgeInsets, now: CFTimeInterval) -> Bool {
         let preparing = incoming != nil
         prepare()
-        let height = Self.top + (layout?.height ?? 0) + (failed ? 160 : 0)
+        let height = self.top + (layout?.height ?? 0) + (failed ? 160 : 0)
         let size = CGSize(width: viewportPt.width, height: safeArea.top + height + safeArea.bottom)
         scrollView.fit(size)
         if let next, !failed, incoming == nil, size.height - viewportPt.height - scrollView.contentOffset.y < viewportPt.height * 2 { loadNext(next) }
@@ -184,7 +189,7 @@ final class CommunitiesScreen: CanvasPage {
 
     func buildScene(ctx: RenderContext, viewportPt: CGSize, safeArea: UIEdgeInsets, scale: Float, isLightMode: Bool, activeTouchPt: CGPoint?, pressedID: String?) {
         draw(ctx, viewportPt, top: safeArea.top - scrollView.contentOffset.y, isLightMode: isLightMode, pressedID: pressedID)
-        let offset = scrollView.contentOffset.y, past = Float(min(1, max(0, (offset - Self.top) / 30)))
+        let offset = scrollView.contentOffset.y, past = Float(min(1, max(0, (offset - self.top) / 30)))
         Masthead.edge(ctx, safeArea: safeArea, offset: offset, tint: Theme.night + (ctx.clearColor - Theme.night) * past)
     }
 
@@ -193,8 +198,8 @@ final class CommunitiesScreen: CanvasPage {
         let width = viewportPt.width
         ctx.clearColor = pen.theme.paper
         if top > 0 { pen.fill(CGRect(x: 0, y: 0, width: width, height: top), Theme.night) }
-        if ctx.pagePt == nil, top + Self.top > -pen.margin { pen.toolbar(width: width, y: top, zoom: zoom, toolbar) }
-        let y = top + Self.top
+        if ctx.pagePt == nil, top + self.top > -pen.margin { pen.toolbar(width: width, y: top, zoom: zoom, toolbar) }
+        let y = top + self.top
         if let message {
             let retry = y + (layout?.height ?? 0)
             let w = atlas.measureWidth(text: message, role: .monoMedium, sizePt: zoom.bar(15))
@@ -226,16 +231,16 @@ final class CommunitiesScreen: CanvasPage {
             links["link.\(link.id)"] = link.url
             pen.hit("link.\(link.id)", rect, role: .link, label: link.label, z: 1, radius: 4)
         }
-        if ctx.pagePt == nil { pen.dropdowns(width: width, tabs: top + 40, height: viewportPt.height, zoom: zoom, path: "/communities") }
+        if ctx.pagePt == nil { pen.dropdowns(width: width, tabs: zoom.isWide ? top : top + 40, height: viewportPt.height, zoom: zoom, path: "/communities") }
     }
 
     var toolbar: Toolbar { Toolbar(selected: 3) }
-    var chromeHeight: CGFloat { Self.top }
-    var chromeReach: CGFloat { Self.top + 30 }
+    var chromeHeight: CGFloat { self.top }
+    var chromeReach: CGFloat { self.top + 30 }
 
     func chrome(_ ctx: RenderContext, _ viewportPt: CGSize, top: CGFloat, isLightMode: Bool, pressedID: String?, tab: CGFloat) {
         let pen = Pen(ctx: ctx, theme: isLightMode ? .light : .dark, pressed: pressedID)
-        if top + Self.top > -pen.margin { pen.toolbar(width: viewportPt.width, y: top, zoom: zoom, Toolbar(selected: tab)) }
+        if top + self.top > -pen.margin { pen.toolbar(width: viewportPt.width, y: top, zoom: zoom, Toolbar(selected: tab)) }
     }
 
     private func index(_ id: String, _ prefix: String) -> Int? {
@@ -287,7 +292,7 @@ final class CommunitiesScreen: CanvasPage {
 }
 
 final class CommunitiesViewController: CanvasViewController {
-    private lazy var screen = CommunitiesScreen(atlas: canvas.renderContext.atlas, scale: traitCollection.displayScale, zoom: Zoom(traitCollection), scrollView: scrollView)
+    private lazy var screen = CommunitiesScreen(atlas: canvas.renderContext.atlas, scale: traitCollection.displayScale, zoom: fit, scrollView: scrollView)
     private let client = MZClient()
     private var directory: CommunitiesPage?
     private var loading: Task<Void, Never>?
@@ -303,10 +308,6 @@ final class CommunitiesViewController: CanvasViewController {
         super.viewDidLoad()
         title = "Communities"
         page = screen
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: CommunitiesViewController, _) in
-            self.screen.zoom = Zoom(self.traitCollection)
-            self.relayout()
-        }
         screen.loadNext = { [weak self] path in self?.load(path) }
         screen.go = { [weak self] url in self?.open(url) }
         screen.browse = { [weak self] url in self?.browse(url) }
@@ -330,6 +331,11 @@ final class CommunitiesViewController: CanvasViewController {
         guard !hasAppeared else { return }
         hasAppeared = true
         load("/communities")
+    }
+
+    override func resized() {
+        screen.zoom = fit
+        relayout()
     }
 
     func sessionChanged() {

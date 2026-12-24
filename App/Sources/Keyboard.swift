@@ -1,3 +1,4 @@
+#if os(iOS)
 import UIKit
 
 /// UIKit presents the keyboard a turn of the run loop after the focus, over frames already in motion.
@@ -17,3 +18,4 @@ enum Keyboard {
         host.perform(flush, with: NSValue(pointer: key))
     }
 }
+#endif

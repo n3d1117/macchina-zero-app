@@ -1,14 +1,21 @@
 import MZCore
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import ZeroKitCore
 
+#if os(iOS)
 /// A real text field for typing, the caret, selection and dictation. Its text is clear: the bar draws it in Metal, with room for the filter's badge.
 final class SearchField: UITextField {
     /// The `site:` or `author:` the text starts with, and how much further everything after it sits.
     var prefix = 0
     var gap: CGFloat = 0
     var inset: CGFloat = 12
-    var pressed: (UIKeyboardHIDUsage) -> Bool = { _ in false }
+    enum Key { case escape, up, down }
+    var pressed: (Key) -> Bool = { _ in false }
+    var caret: Int? { selectedTextRange.map { offset(from: beginningOfDocument, to: $0.start) } }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -54,13 +61,19 @@ final class SearchField: UITextField {
     override func closestPosition(to point: CGPoint, within range: UITextRange) -> UITextPosition? { super.closestPosition(to: unshifted(point), within: range) }
 
     override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
-        if let key = presses.first?.key, pressed(key.keyCode) { return }
+        let key: Key? = switch presses.first?.key?.keyCode {
+        case .keyboardEscape: .escape
+        case .keyboardUpArrow: .up
+        case .keyboardDownArrow: .down
+        default: nil
+        }
+        if markedTextRange == nil, let key, pressed(key) { return }
         super.pressesBegan(presses, with: event)
     }
 }
-
+#endif
 /// The site's search bar. It slides out from under the toolbar of the page below, which stays drawn until the bar has settled.
-final class Search: NSObject, UITextFieldDelegate {
+final class Search: NSObject {
     private static let focus = Color(0xe27546)
     private static let limit = 259
     private static let filters = [(tag: "site:", hint: "domain.com", title: "Stories from a website", missing: "Enter a domain such as example.com."),
@@ -94,11 +107,17 @@ final class Search: NSObject, UITextFieldDelegate {
         isAnimated = base != nil && lift < 120 && !UIAccessibility.isReduceMotionEnabled
         spring = Spring(value: isAnimated ? 0 : 1, target: 1)
         super.init()
-        field.delegate = self
+        if let base { zoom = base.fit }
         field.text = query
-        field.accessibilityLabel = "Search by title keyword, site or author"
-        field.accessibilityIdentifier = "search.field"
+        field.name("Search by title keyword, site or author")
+        field.identify("search.field")
+        #if os(iOS)
+        field.delegate = self
         field.addTarget(self, action: #selector(edited), for: [.editingChanged, .editingDidBegin, .editingDidEnd])
+        #else
+        field.edited = { [weak self] in self?.edited() }
+        field.submitted = { [weak self] in self?.entered() }
+        #endif
         field.pressed = { [weak self] in self?.pressed($0) ?? false }
         edited()
     }
@@ -117,7 +136,7 @@ final class Search: NSObject, UITextFieldDelegate {
         closesMenu = showsMenu
         spring.target = 0
         closed = done
-        field.resignFirstResponder()
+        field.unfocus()
         if !isAnimated || UIAccessibility.isReduceMotionEnabled { spring = Spring() }
         changed()
     }
@@ -138,7 +157,7 @@ final class Search: NSObject, UITextFieldDelegate {
     private var size: CGFloat { zoom.bar(16) }
     private var side: CGFloat { (zoom.bar(23.2) + 20.8).rounded() }
     private var bar: CGFloat { side + 34 }
-    private var strip: CGFloat { Pen.toolbarHeight(community: false, tabs: showsTabs) }
+    private var strip: CGFloat { Pen.toolbarHeight(zoom, community: false, tabs: showsTabs) }
     /// What the page below adds to the toolbar: a community's banner, which folds away.
     private var extra: CGFloat { base?.page.map { max(0, $0.chromeHeight - strip) } ?? 0 }
     var height: CGFloat { strip + bar }
@@ -151,7 +170,7 @@ final class Search: NSObject, UITextFieldDelegate {
         let title = width > 500 ? "Search stories" : "Search", tall = (zoom.bar(14) * 1.35 + 20).rounded()
         if measured?.title != title || measured?.zoom != zoom { measured = (title, zoom, Fonts.width(title, .monoMedium, zoom.bar(14)).rounded(.up) + 30) }
         let w = measured?.width ?? 0, y = seam + 17 - bar * (1 - shown)
-        let room = width - 28 - 12 - w, box = CGRect(x: 14, y: y, width: width > 500 ? min(350, room) : room, height: side)
+        let room = width - 2 * zoom.edge - 12 - w, box = CGRect(x: zoom.edge, y: y, width: width > 500 ? min(350, room) : room, height: side)
         return (box, CGRect(x: box.maxX + 12, y: box.midY - tall / 2, width: w, height: tall), title)
     }
 
@@ -165,8 +184,10 @@ final class Search: NSObject, UITextFieldDelegate {
         let frame = frames(width).box.offsetBy(dx: 0, dy: inset + scrolled - offset(scrolled))
         if field.frame != frame { field.frame = frame }
         if field.alpha != shown { field.alpha = shown }
+        #if os(iOS)
         let tint = field.traitCollection.userInterfaceStyle == .dark ? UIColor(red: 0.76, green: 0.71, blue: 1, alpha: 1) : UIColor(red: 0.32, green: 0.27, blue: 0.66, alpha: 1)
         if field.tintColor != tint { field.tintColor = tint }
+        #endif
     }
 
     // MARK: Editing
@@ -174,7 +195,7 @@ final class Search: NSObject, UITextFieldDelegate {
     private var text: String { field.text ?? "" }
     private var filter: Int? { Self.filters.firstIndex { text.lowercased().hasPrefix($0.tag) } }
     private var isBare: Bool { filter.map { text.count == Self.filters[$0].tag.count } ?? false }
-    private var showsMenu: Bool { (isOpen ? field.isFirstResponder : closesMenu) && text.isEmpty && Dropdown.open == nil }
+    private var showsMenu: Bool { (isOpen ? field.hasFocus : closesMenu) && text.isEmpty && Dropdown.open == nil }
     private var closesMenu = false
 
     @objc private func edited() {
@@ -182,15 +203,22 @@ final class Search: NSObject, UITextFieldDelegate {
         if prefix != field.prefix {
             field.prefix = prefix
             field.inset = prefix > 0 ? 14 : 12
+            #if os(iOS)
             field.setNeedsLayout()
             field.layoutIfNeeded()
             field.selectedTextRange = field.selectedTextRange
+            #else
+            field.gap = size * 0.8
+            #endif
         }
-        if field.isFirstResponder { Dropdown.open = nil }
-        if !text.isEmpty || !field.isFirstResponder { choice = nil }
+        if field.hasFocus { Dropdown.open = nil }
+        if !text.isEmpty || !field.hasFocus { choice = nil }
         changed()
     }
 
+    private func entered() { if text.isEmpty, let choice { pick(Self.filters[choice].tag) } else { go() } }
+
+    #if os(iOS)
     func textFieldDidChangeSelection(_ textField: UITextField) { changed() }
 
     func textField(_ textField: UITextField, shouldChangeCharactersIn range: NSRange, replacementString string: String) -> Bool {
@@ -203,16 +231,16 @@ final class Search: NSObject, UITextFieldDelegate {
     }
 
     func textFieldShouldReturn(_ textField: UITextField) -> Bool {
-        if text.isEmpty, let choice { pick(Self.filters[choice].tag) } else { go() }
+        entered()
         return false
     }
+    #endif
 
-    private func pressed(_ key: UIKeyboardHIDUsage) -> Bool {
-        guard field.markedTextRange == nil else { return false }
+    private func pressed(_ key: SearchField.Key) -> Bool {
         switch key {
-        case .keyboardEscape: cancel()
-        case .keyboardDownArrow where showsMenu: choice = choice.map { ($0 + 1) % Self.filters.count } ?? 0
-        case .keyboardUpArrow where showsMenu: choice = choice.map { ($0 + Self.filters.count - 1) % Self.filters.count } ?? Self.filters.count - 1
+        case .escape: cancel()
+        case .down where showsMenu: choice = choice.map { ($0 + 1) % Self.filters.count } ?? 0
+        case .up where showsMenu: choice = choice.map { ($0 + Self.filters.count - 1) % Self.filters.count } ?? Self.filters.count - 1
         default: return false
         }
         changed()
@@ -220,7 +248,7 @@ final class Search: NSObject, UITextFieldDelegate {
     }
 
     private func pick(_ tag: String) {
-        field.becomeFirstResponder()
+        field.focus()
         field.text = tag
         edited()
     }
@@ -228,13 +256,13 @@ final class Search: NSObject, UITextFieldDelegate {
     private func go() {
         let typed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if typed.isEmpty {
-            field.becomeFirstResponder()
+            field.focus()
         } else if let filter, isBare {
-            field.becomeFirstResponder()
+            field.focus()
             Haptics.fail(field)
             UIAccessibility.post(notification: .announcement, argument: Self.filters[filter].missing)
         } else {
-            field.resignFirstResponder()
+            field.unfocus()
             query = typed
             submit(typed)
         }
@@ -247,7 +275,7 @@ final class Search: NSObject, UITextFieldDelegate {
         } else if id.hasPrefix("search.pick.") {
             pick(String(id.dropFirst(12)))
         } else {
-            field.resignFirstResponder()
+            field.unfocus()
             return id == "search.outside"
         }
         return true
@@ -276,14 +304,14 @@ final class Search: NSObject, UITextFieldDelegate {
             content.layer = .cardOverlays
         }
         if top + height > -pen.margin { drawBar(pen, viewport.width, top) }
-        if field.isFirstResponder { pen.hit("search.outside", CGRect(origin: .zero, size: viewport), z: -1, highlights: false) }
+        if field.hasFocus { pen.hit("search.outside", CGRect(origin: .zero, size: viewport), z: -1, highlights: false) }
         return content
     }
 
     private func drawBar(_ pen: Pen, _ width: CGFloat, _ top: CGFloat) {
         var pen = pen
         let theme = pen.theme, frames = frames(width), box = frames.box.offsetBy(dx: 0, dy: top), button = frames.button.offsetBy(dx: 0, dy: top)
-        let isFocused = field.isFirstResponder && isOpen, floor = CGRect(x: 0, y: top + seam, width: width, height: bar)
+        let isFocused = field.hasFocus && isOpen, floor = CGRect(x: 0, y: top + seam, width: width, height: bar)
         pen.clip = floor
         pen.fill(CGRect(x: 0, y: box.minY - 17, width: width, height: bar), theme.tint)
         pen.fill(CGRect(x: 0, y: box.maxY + 16, width: width, height: 1), theme.line)
@@ -310,16 +338,22 @@ final class Search: NSObject, UITextFieldDelegate {
     private func drawText(_ pen: Pen, _ box: CGRect) {
         let theme = pen.theme, atlas = pen.ctx.atlas, text = text
         guard !text.isEmpty else { return pen.text("Search by keyword", x: box.minX + 12, middle: box.midY, .regular, size, theme.muted) }
+        #if os(macOS)
+        // The field writes its own text here, over the badge.
+        guard let filter else { return }
+        #else
         guard let filter else { return pen.text(text, x: box.minX + 12 - field.scrolled, middle: box.midY, .regular, size, theme.ink) }
+        #endif
         let count = Self.filters[filter].tag.count, tag = String(text.prefix(count)), rest = String(text.dropFirst(count))
         let x = box.minX + 14 - field.scrolled, end = x + atlas.measureWidth(text: tag, role: .regular, sizePt: size)
         // Moving the caret into the filter shows it as plain text, like the site.
-        let caret = field.isFirstResponder ? field.selectedTextRange.map { field.offset(from: field.beginningOfDocument, to: $0.start) } ?? count : count
+        let caret = field.hasFocus ? field.caret ?? count : count
         if caret >= count { pen.fill(CGRect(x: x - 6, y: box.minY + 8, width: end - x + 12, height: box.height - 16), Theme.sun) }
+        #if os(iOS)
         pen.text(tag, x: x, middle: box.midY, .regular, size, caret >= count ? Theme.night : theme.ink)
-        if !rest.isEmpty {
-            pen.text(rest, x: end + field.gap, middle: box.midY, .regular, size, theme.ink)
-        } else if caret >= count {
+        if !rest.isEmpty { pen.text(rest, x: end + field.gap, middle: box.midY, .regular, size, theme.ink) }
+        #endif
+        if rest.isEmpty, caret >= count {
             pen.text(Self.filters[filter].hint, x: end + field.gap + 3, middle: box.midY, .regular, size, theme.muted)
         }
     }
@@ -330,7 +364,7 @@ final class Search: NSObject, UITextFieldDelegate {
         pen.alpha = Float(max(0, 2 * shown - 1))
         pen.layer = .overlay
         let theme = pen.theme, row = zoom.icon(44), font = zoom.icon(14)
-        let rect = CGRect(x: 14, y: box.maxY + 6, width: width > 500 ? box.width : width - 28, height: 2 * row + 10)
+        let rect = CGRect(x: box.minX, y: box.maxY + 6, width: width > 500 ? box.width : width - 28, height: 2 * row + 10)
         let tags = Self.filters.map { pen.ctx.atlas.measureWidth(text: $0.tag, role: .monoMedium, sizePt: font) }
         // Nothing overlaps, so the panel fades as one.
         pen.fill(CGRect(x: rect.maxX, y: rect.minY + 3, width: 3, height: rect.height), theme.active)
@@ -410,3 +444,7 @@ final class Search: NSObject, UITextFieldDelegate {
                 label: words.map(\.text).joined(separator: " "), isInteractive: false)
     }
 }
+
+#if os(iOS)
+extension Search: UITextFieldDelegate {}
+#endif

@@ -210,7 +210,7 @@ public final class ZeroKitIOSCanvasView: UIView, UIGestureRecognizerDelegate {
     }
 
     private func currentScale() -> Float {
-        Float(max(1.0, window?.screen.scale ?? UIScreen.main.scale))
+        Float(max(1.0, traitCollection.displayScale))
     }
 
     private func syncLayerGeometry() {

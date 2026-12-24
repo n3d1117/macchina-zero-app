@@ -1,9 +1,13 @@
 import MZCore
+#if os(macOS)
+import AppKit
+#else
 import PhotosUI
 import UIKit
+#endif
 import UniformTypeIdentifiers
 
-final class AccountViewController: CanvasViewController, PHPickerViewControllerDelegate {
+final class AccountViewController: CanvasViewController {
     private struct Draft {
         let name: String
         var stored = ""
@@ -17,7 +21,7 @@ final class AccountViewController: CanvasViewController, PHPickerViewControllerD
     private static var held: Draft?
     static func forget() { held = nil }
 
-    private lazy var screen = AccountScreen(zoom: Zoom(traitCollection), scrollView: scrollView)
+    private lazy var screen = AccountScreen(zoom: fit, scrollView: scrollView)
     private let client = MZClient()
     private var loading: Task<Void, Never>?
     private var opensEditor: Bool
@@ -41,7 +45,9 @@ final class AccountViewController: CanvasViewController, PHPickerViewControllerD
         screen.act = { [weak self] in self?.act($0) }
         screen.go = { [weak self] in self?.open($0) }
         for field in screen.fields { host(field) }
+        #if os(iOS)
         scrollView.keyboardDismissMode = .interactive
+        #endif
         for field in [screen.bio, screen.website] {
             field.edited = { [weak self] in
                 self?.screen.setNeedsLayout()
@@ -52,11 +58,9 @@ final class AccountViewController: CanvasViewController, PHPickerViewControllerD
         for (id, action) in [("telegram", "telegram.key"), ("rotate", "rotate.new"), ("export", "export.get"), ("everywhere", "everywhere.end")] {
             screen.keys[id]?.submitted = { [weak self] in self?.act(action) }
         }
-        registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: AccountViewController, _) in
-            self.screen.zoom = Zoom(self.traitCollection)
-            self.canvas.requestRender()
-        }
     }
+
+    override func resized() { screen.zoom = fit }
 
     isolated deinit { loading?.cancel() }
 
@@ -86,12 +90,13 @@ final class AccountViewController: CanvasViewController, PHPickerViewControllerD
     }
 
     override var typing: (field: any FormField, bottom: CGFloat)? {
-        guard let field = screen.fields.first(where: \.isFirstResponder) else { return nil }
+        guard let field = screen.fields.first(where: \.hasFocus) else { return nil }
         // The whole form with its button, or as much of it as fits below the top of the field.
         let room = view.bounds.height - max(covered, view.safeAreaInsets.bottom) - view.safeAreaInsets.top - 16, frame = field.frame
         return (field, max(frame.maxY + 8, min(screen.end(of: field) ?? 0, frame.minY + room)))
     }
 
+    #if os(iOS)
     override var keyCommands: [UIKeyCommand]? {
         guard screen.isEditing, typing == nil else { return super.keyCommands }
         return [UIKeyCommand(title: "Undo", action: #selector(undoStroke), input: "z", modifierFlags: .command), UIKeyCommand(title: "Redo", action: #selector(redoStroke), input: "z", modifierFlags: [.command, .shift])]
@@ -100,6 +105,20 @@ final class AccountViewController: CanvasViewController, PHPickerViewControllerD
     override var canBecomeFirstResponder: Bool { true }
     @objc private func undoStroke() { screen.editor?.undo() }
     @objc private func redoStroke() { screen.editor?.redo() }
+    #else
+    @objc func undo(_ sender: Any?) { typing == nil ? screen.editor?.undo() : view.window?.undoManager?.undo() }
+    @objc func redo(_ sender: Any?) { typing == nil ? screen.editor?.redo() : view.window?.undoManager?.redo() }
+
+    func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        switch item.action {
+        case #selector(undo) where typing != nil: view.window?.undoManager?.canUndo == true
+        case #selector(redo) where typing != nil: view.window?.undoManager?.canRedo == true
+        case #selector(undo): screen.isEditing && screen.editor?.canUndo == true
+        case #selector(redo): screen.isEditing && screen.editor?.canRedo == true
+        default: true
+        }
+    }
+    #endif
 
     // MARK: Loading
 
@@ -174,7 +193,7 @@ final class AccountViewController: CanvasViewController, PHPickerViewControllerD
         screen.editor = editor
         for view in editor.views { scrollView.addSubview(view) }
         screen.isEditing = false
-        canvas.accessibleViews = scrollView.subviews.filter { $0 is any FormField || $0 is UISlider }
+        canvas.accessibleViews = scrollView.space.subviews.filter { $0 is any FormField || $0 is UISlider }
         editor.changed = { [weak self] in self?.canvas.requestRender() }
         editor.resized = { [weak self] in
             self?.screen.setNeedsLayout()
@@ -219,6 +238,29 @@ final class AccountViewController: CanvasViewController, PHPickerViewControllerD
         if abs(delta) > 1 { reveal(offset + delta) }
     }
 
+    private func read(_ data: Data?, for ticket: Int) async {
+        let photo: Result<AvatarEditor.Photo, AvatarEditor.Photo.Problem>
+        if let data {
+            do throws(AvatarEditor.Photo.Problem) { photo = .success(try await AvatarEditor.Photo.read(data)) } catch { photo = .failure(error) }
+        } else {
+            photo = .failure(.init(message: "Could not read that photo. Try a different PNG or JPEG."))
+        }
+        screen.editor?.open(photo, for: ticket)
+    }
+
+    #if os(macOS)
+    private func pickPhoto() {
+        guard let window = view.window else { return }
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.image]
+        panel.beginSheetModal(for: window) { [weak self] answer in
+            guard answer == .OK, let url = panel.url, let self, let ticket = screen.editor?.reading() else { return }
+            Task { await self.read(await Self.contents(url), for: ticket) }
+        }
+    }
+
+    @concurrent private static func contents(_ url: URL) async -> Data? { try? Data(contentsOf: url) }
+    #else
     private func pickPhoto() {
         var configuration = PHPickerConfiguration()
         configuration.filter = .images
@@ -235,17 +277,10 @@ final class AccountViewController: CanvasViewController, PHPickerViewControllerD
         let types = provider.registeredTypeIdentifiers.compactMap { UTType($0) }, type = types.first { $0.conforms(to: .jpeg) || $0.conforms(to: .png) } ?? .image
         let ticket = editor.reading()
         _ = provider.loadDataRepresentation(for: type) { [weak self] data, _ in
-            Task { @MainActor in
-                let photo: Result<AvatarEditor.Photo, AvatarEditor.Photo.Problem>
-                if let data {
-                    do throws(AvatarEditor.Photo.Problem) { photo = .success(try await AvatarEditor.Photo.read(data)) } catch { photo = .failure(error) }
-                } else {
-                    photo = .failure(.init(message: "Could not read that photo. Try a different PNG or JPEG."))
-                }
-                self?.screen.editor?.open(photo, for: ticket)
-            }
+            Task { @MainActor in await self?.read(data, for: ticket) }
         }
     }
+    #endif
 
     private func saveAvatar() {
         guard let editor = screen.editor, !editor.isSaving, let page = screen.page, let art = editor.finished() else { return }
@@ -318,7 +353,7 @@ final class AccountViewController: CanvasViewController, PHPickerViewControllerD
     /// A page only the site has, signed in.
     private func visit(_ path: String) {
         let site = LoginViewController(path) { [weak self] in self?.load() }
-        present(UINavigationController(rootViewController: site), animated: true)
+        present(site.framed, animated: true)
     }
 
     private func copy(_ secret: String?) {
@@ -357,7 +392,7 @@ final class AccountViewController: CanvasViewController, PHPickerViewControllerD
         guard bio.unicodeScalars.count <= 160 else {
             Haptics.fail(view)
             toast?.show("Use at most 160 characters.")
-            _ = screen.bio.becomeFirstResponder()
+            _ = screen.bio.focus()
             return
         }
         send("profile") { [weak self] client, csrf in
@@ -383,14 +418,14 @@ final class AccountViewController: CanvasViewController, PHPickerViewControllerD
         let section = String(id.split(separator: ".")[0]), field = screen.keys[section], key = field?.content ?? ""
         if id != "telegram.link", id != "rotate.confirm", key.isEmpty {
             Haptics.fail(view)
-            _ = field?.becomeFirstResponder()
+            _ = field?.focus()
             return
         }
         guard id != "rotate.confirm" || screen.hasSavedKey else { return Haptics.fail(view) }
         let code = screen.code.content
         if id == "telegram.confirm", code.count != 8 {
             Haptics.fail(view)
-            _ = screen.code.becomeFirstResponder()
+            _ = screen.code.focus()
             return
         }
         let epoch = Session.shared.epoch, closings = screen.closings[section]
@@ -450,10 +485,13 @@ final class AccountViewController: CanvasViewController, PHPickerViewControllerD
 
     private func export(_ data: Data) {
         let file = URL.temporaryDirectory.appending(path: "macchinazero.json")
-        guard (try? data.write(to: file, options: .completeFileProtection)) != nil else { return }
+        guard (try? data.write(to: file, options: .guarded)) != nil else { return }
         export(file)
     }
 }
+
+#if os(iOS)
+extension AccountViewController: PHPickerViewControllerDelegate {}
 
 extension CanvasViewController {
     /// Hands a file to the share sheet. It goes away with it.
@@ -465,3 +503,19 @@ extension CanvasViewController {
         present(sheet, animated: true)
     }
 }
+#endif
+
+extension Data.WritingOptions {
+    /// Only readable while the device is unlocked, where files can be.
+    static var guarded: Self {
+        #if os(iOS)
+        .completeFileProtection
+        #else
+        .atomic
+        #endif
+    }
+}
+
+#if os(macOS)
+extension AccountViewController: NSUserInterfaceValidations {}
+#endif

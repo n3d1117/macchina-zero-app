@@ -1,6 +1,11 @@
+#if os(macOS)
+import AppKit
+import ZeroKitMac
+#else
 import UIKit
-import ZeroKitCore
 import ZeroKitIOS
+#endif
+import ZeroKitCore
 
 /// The site's `dialog.panel`: a bordered paper panel with an offset shadow, over a dimmed page.
 final class Dialog: NSObject, ZeroKitIOSPageController {
@@ -20,12 +25,19 @@ final class Dialog: NSObject, ZeroKitIOSPageController {
         let run: (Int) -> Void
     }
 
-    final class Scrim: UIView {
+    final class Scrim: ModalView {
         fileprivate var owner: Dialog?
         override func accessibilityPerformEscape() -> Bool {
             owner?.close(nil)
             return true
         }
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            owner?.fit()
+        }
+        #if os(macOS)
+        override func confirm() { owner?.confirm() }
+        #endif
     }
 
     private static let backdrop = Color(0x17142b)
@@ -34,9 +46,14 @@ final class Dialog: NSObject, ZeroKitIOSPageController {
     /// What is about to go, below the question.
     private let quote: [String]
     private var quoted = CGRect.zero
+    #if os(iOS)
     private static let sizes: [UIContentSizeCategory] = [.extraSmall, .small, .medium, .large, .extraLarge, .extraExtraLarge, .extraExtraExtraLarge,
                                                          .accessibilityMedium, .accessibilityLarge, .accessibilityExtraLarge, .accessibilityExtraExtraLarge,
                                                          .accessibilityExtraExtraExtraLarge]
+    private let picker = UIButton()
+    #else
+    private let picker = PlainView()
+    #endif
     private let scrim = Scrim()
     private let canvas = try! ZeroKitIOSCanvasView { name, size, _, scale in
         MainActor.assumeIsolated { Sprites.rasterize(name, size, scale) }
@@ -44,62 +61,82 @@ final class Dialog: NSObject, ZeroKitIOSPageController {
     private var actions: [Action]
     private let choice: Choice?
     private var chosen: Int?
-    private let picker = UIButton()
     private let paragraphs: [[Markdown.Span]]
     private let heading: String
-    private let width: CGFloat
+    private var width: CGFloat = 0
     private let label: String
     /// Tells whether the dialog stays up behind what the link opened.
     private var open: (URL) -> Bool = { _ in false }
     private var ink = Ink()
     private var buttons: [CGRect] = []
-    private let zoom: Zoom
+    private var zoom = Zoom(text: 1)
     /// With the choice that needs the most room.
     private var tallest: CGFloat = 0
+    private var fitted: (room: CGRect, height: CGFloat)?
 
     /// The first action cancels, like the site's autofocused Cancel.
     @discardableResult static func show(in view: UIView, title: String, quote: String = "", paragraphs: [[Markdown.Span]], actions: [Action], choice: Choice? = nil, isChat: Bool = false, open: @escaping (URL) -> Bool = { _ in false }) -> Dialog {
-        let room = view.bounds.inset(by: (view.window ?? view).safeAreaInsets).height - 32
-        let smaller = Self.sizes.filter { $0 <= view.traitCollection.preferredContentSizeCategory }.reversed()
-        var dialog = Dialog(title: title, quote: quote, isChat: isChat, paragraphs: paragraphs, actions: actions, choice: choice, zoom: Zoom(view.traitCollection), width: view.bounds.width)
-        for size in smaller where dialog.tallest > room {
-            dialog = Dialog(title: title, quote: quote, isChat: isChat, paragraphs: paragraphs, actions: actions, choice: choice, zoom: Zoom(UITraitCollection(preferredContentSizeCategory: size)), width: view.bounds.width)
-        }
+        let dialog = Dialog(title: title, quote: quote, isChat: isChat, paragraphs: paragraphs, actions: actions, choice: choice)
         dialog.open = open
         dialog.present(in: view)
         return dialog
     }
 
-    private init(title: String, quote: String, isChat: Bool, paragraphs: [[Markdown.Span]], actions: [Action], choice: Choice?, zoom: Zoom, width: CGFloat) {
+    private init(title: String, quote: String, isChat: Bool, paragraphs: [[Markdown.Span]], actions: [Action], choice: Choice?) {
         self.actions = actions
         self.choice = choice
         self.paragraphs = paragraphs
-        self.width = isChat ? min(zoom(460), width * 0.94) : min(zoom(410), width - 32)
         self.isChat = isChat
         self.quote = quote.isEmpty ? [] : Self.excerpt(quote).split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         heading = title
-        self.zoom = zoom
         label = ([title] + (quote.isEmpty ? [] : [quote]) + paragraphs.map { $0.map(\.text).joined() }).joined(separator: ". ")
         super.init()
         if let choice {
             self.actions[actions.count - 1].isEnabled = false
+            #if os(iOS)
             picker.showsMenuAsPrimaryAction = true
             picker.preferredMenuElementOrder = .fixed
             // Only the menu is the system's. The canvas takes the taps and speaks for it.
-            picker.isUserInteractionEnabled = false
             picker.isAccessibilityElement = false
+            #endif
+            picker.isUserInteractionEnabled = false
             canvas.addSubview(picker)
             offer(choice)
-            let last = actions.count - 1, titles = choice.options.indices.map(choice.title)
-            self.actions[last].title = titles.max { Fonts.width($0, .monoMedium, 14) < Fonts.width($1, .monoMedium, 14) } ?? actions[last].title
+        }
+        canvas.controller = self
+        canvas.rendersOnChangeOnly = true
+    }
+
+    /// Sizes the panel for the part of the window it can use, with smaller text if it would not fit.
+    private func fit() {
+        let room = scrim.unfolded, height = room.intersection(scrim.bounds.inset(by: scrim.topmost.safeAreaInsets)).height - 32
+        guard room.width > 0, fitted?.room != room || fitted?.height != height else { return }
+        fitted = (room, height)
+        measure(Zoom(scrim.traitCollection), in: room.width)
+        #if os(iOS)
+        for size in Self.sizes.filter({ $0 < scrim.traitCollection.preferredContentSizeCategory }).reversed() where tallest > height {
+            measure(Zoom(UITraitCollection(preferredContentSizeCategory: size)), in: room.width)
+        }
+        #else
+        while tallest > height, zoom.text > 0.8 { measure(Zoom(text: zoom.text - 0.1), in: room.width) }
+        #endif
+        canvas.center = CGPoint(x: room.midX, y: room.midY)
+        canvas.requestRender()
+    }
+
+    private func measure(_ zoom: Zoom, in room: CGFloat) {
+        self.zoom = zoom
+        width = isChat ? min(zoom(460), room * 0.94) : min(zoom(410), room - 32)
+        tallest = 0
+        if let choice {
+            let last = actions.count - 1, title = actions[last].title
+            actions[last].title = choice.options.indices.map(choice.title).max { Fonts.width($0, .monoMedium, 14) < Fonts.width($1, .monoMedium, 14) } ?? title
             layout()
             tallest = canvas.bounds.height
-            self.actions[last].title = actions[last].title
+            actions[last].title = title
         }
         layout()
         tallest = max(tallest, canvas.bounds.height)
-        canvas.controller = self
-        canvas.rendersOnChangeOnly = true
     }
 
     /// As much of a message as leaves room for the buttons.
@@ -109,10 +146,24 @@ final class Dialog: NSObject, ZeroKitIOSPageController {
     }
 
     private func offer(_ choice: Choice) {
+        #if os(iOS)
         picker.menu = UIMenu(children: choice.options.enumerated().map { n, title in
             UIAction(title: title, state: n == chosen ? .on : .off) { [weak self] _ in self?.choose(n, choice) }
         })
+        #endif
     }
+
+    #if os(macOS)
+    private func pick(_ choice: Choice) {
+        let menu = NSMenu()
+        for (n, title) in choice.options.enumerated() { menu.addItem(ActionItem(title, isOn: n == chosen) { [weak self] in self?.choose(n, choice) }) }
+        menu.minimumWidth = picker.frame.width
+        menu.popUp(positioning: chosen.map { menu.items[$0] }, at: CGPoint(x: picker.frame.minX, y: picker.frame.minY), in: canvas)
+    }
+
+    /// Return presses the last button, which says what the dialog does. One that can't be undone wants a click.
+    private func confirm() { if let last = actions.last, last.isEnabled, !last.isDanger { close(last) } }
+    #endif
 
     private func choose(_ n: Int, _ choice: Choice) {
         chosen = n
@@ -170,21 +221,25 @@ final class Dialog: NSObject, ZeroKitIOSPageController {
             y += height + gap
         }
         ink = flow.ink
-        canvas.bounds.size = CGSize(width: width + 4, height: y - gap + 23 + 4)
+        canvas.resize(CGSize(width: width + 4, height: y - gap + 23 + 4))
     }
 
     private func present(in view: UIView) {
         view.endEditing(true)
         scrim.owner = self
         scrim.frame = view.bounds
-        scrim.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        scrim.autoresizingMask = .fills
         scrim.backgroundColor = UIColor(red: CGFloat(Self.backdrop.x), green: CGFloat(Self.backdrop.y), blue: CGFloat(Self.backdrop.z), alpha: isChat ? 0.4 : 0.5)
+        #if os(iOS)
         scrim.accessibilityViewIsModal = true
-        canvas.center = CGPoint(x: view.bounds.midX, y: view.bounds.midY)
-        canvas.autoresizingMask = [.flexibleLeftMargin, .flexibleRightMargin, .flexibleTopMargin, .flexibleBottomMargin]
+        #endif
         scrim.addSubview(canvas)
         scrim.alpha = 0
         view.addSubview(scrim)
+        #if os(macOS)
+        scrim.focus()
+        #endif
+        fit()
         UIView.animate(withDuration: 0.15) { self.scrim.alpha = 1 }
         Haptics.pick(view)
         UIAccessibility.post(notification: .screenChanged, argument: canvas)
@@ -251,7 +306,11 @@ final class Dialog: NSObject, ZeroKitIOSPageController {
             if !open(link.url) { close(Action(title: link.label)) }
             return
         }
+        #if os(iOS)
         if id == "dialog.choice" { return picker.performPrimaryAction() }
+        #else
+        if id == "dialog.choice", let choice { return pick(choice) }
+        #endif
         guard id.hasPrefix("action."), let n = Int(id.dropFirst(7)), n < actions.count, actions[n].isEnabled else { return }
         close(actions[n])
     }

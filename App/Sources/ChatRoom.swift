@@ -1,6 +1,10 @@
 import AVFoundation
 import MZCore
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 
 /// Keeps Home chat in step with the site. One request at a time carries reading, history and what the member does, like the site's script.
 final class ChatRoom {
@@ -217,7 +221,9 @@ final class ChatRoom {
         add(Int16(sin(2 * .pi * 880 * t) * gain * 32767))
     }
     // Respects the silent switch and leaves other audio alone.
+    #if os(iOS)
     try? AVAudioSession.sharedInstance().setCategory(.ambient)
+    #endif
     let player = try? AVAudioPlayer(data: wave)
     player?.prepareToPlay()
     return player

@@ -2,7 +2,12 @@ import CoreGraphics
 import CoreText
 import Foundation
 import Metal
+#if os(macOS)
+import AppKit
+private typealias UIFont = NSFont
+#else
 import UIKit
+#endif
 import QuartzCore
 import simd
 

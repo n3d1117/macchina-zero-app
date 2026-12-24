@@ -1,18 +1,36 @@
 import Metal
 import MZCore
+#if os(macOS)
+import AppKit
+import ZeroKitMac
+#else
 import UIKit
-import ZeroKitCore
 import ZeroKitIOS
+#endif
+import ZeroKitCore
 
 /// The banner pinned above every page. It shrinks as the page scrolls and gains a back arrow below the first page.
-final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteractionDelegate {
-    static let height: CGFloat = 74
+final class Masthead: NSObject, ZeroKitIOSPageController {
+    /// What the banner adds below the status bar.
+    private(set) static var height: CGFloat = 74
+    /// Wide pages have room to keep it whole.
+    private(set) static var shrink: CGFloat = 30
+    /// On a folding phone the status bar is as tall as the banner, which sits beside the camera and the clock.
+    private(set) static var isStrip = false
+    private(set) static var strip: CGFloat = 74
     private static let compact: CGFloat = 54
     private static let shortFade = 4
-    static let shrink: CGFloat = 30
+
+    static func fit(width: CGFloat, inset: CGFloat) {
+        isStrip = inset >= 74
+        height = isStrip ? 0 : width > 690 ? 84 : 74
+        shrink = isStrip || width > 690 ? 0 : 30
+        strip = isStrip ? inset : height
+    }
+
     private static let recheck: TimeInterval = 6 * 3600
 
-    static func collapse(_ offset: CGFloat) -> CGFloat { min(1, max(0, offset / 60)) }
+    static func collapse(_ offset: CGFloat) -> CGFloat { shrink == 0 ? 0 : min(1, max(0, offset / 60)) }
 
     static func edge(_ ctx: RenderContext, safeArea: UIEdgeInsets, offset: CGFloat, tint: Color) {
         let bar = Float(safeArea.top - shrink * collapse(offset))
@@ -27,6 +45,13 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
     private var state = State()
     private var inset: CGFloat = 0
     private var width: CGFloat = 0
+    private var margin: CGFloat = 0
+    private var clear: (left: CGFloat, right: CGFloat) = (0, 0)
+    private var strip: CGFloat = 0
+    /// Where the drawing starts, and where its 74 points of lettering do.
+    private var skyTop: CGFloat { Self.isStrip ? 0 : inset }
+    private var top: CGFloat { skyTop + (strip - 74) / 2 }
+    private var left: CGFloat { max(margin + (Self.height > 74 ? 11 : 0), clear.left) }
     private var isLeaving = false
     private var showsHistory = false
     private var transition: (upper: CanvasViewController, under: CanvasViewController)?
@@ -57,19 +82,29 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
         super.init()
         canvas.controller = self
         canvas.rendersOnChangeOnly = true
+        #if os(iOS)
         canvas.addInteraction(UIContextMenuInteraction(delegate: self))
+        #endif
+        #if os(iOS)
         canvas.accessibilityActions = { [weak self] id in
             guard let self, id == "back", history.count > 1 else { return [] }
             return history.map { page in UIAccessibilityCustomAction(name: page.title ?? "") { [weak self] _ in self?.pop(to: page) ?? false } }
         }
+        #else
+        canvas.menuItems = { [weak self] id in
+            guard let self, id == "back" else { return [] }
+            return history.map { page in ActionItem(page.title ?? "") { [weak self] in _ = self?.pop(to: page) } }
+        }
+        #endif
     }
 
-    func layout(width: CGFloat, inset: CGFloat) {
-        guard width > 0, width != self.width || inset != self.inset else { return }
-        self.inset = inset
-        canvas.bounds.size = CGSize(width: width, height: inset + Self.height)
+    func layout(width: CGFloat, inset: CGFloat, margin: CGFloat, clear: (left: CGFloat, right: CGFloat)) {
+        guard width > 0, width != self.width || inset != self.inset || margin != self.margin || clear != self.clear || Self.strip != strip else { return }
+        let isSame = width == self.width && Self.strip == strip
+        (self.inset, self.margin, self.clear, strip) = (inset, margin, clear, Self.strip)
+        canvas.resize(CGSize(width: width, height: inset + Self.height))
         place()
-        guard width != self.width else { return canvas.requestRender() }
+        guard !isSame else { return canvas.requestRender() }
         self.width = width
         let scale = canvas.traitCollection.displayScale
         logo = sprite(PixelArt.logo(scale: scale))
@@ -89,10 +124,12 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
     func refresh(_ html: Data? = nil) {
         guard width > 0 else { return }
         if html != nil { checked = .now }
-        let previous = refreshing, width = width, wordmark = PixelArt.cursor
+        let previous = refreshing, width = width, height = strip, body = Self.shrink == 0 ? 12 : strip - Self.compact + 12, wordmark = PixelArt.cursor.offsetBy(dx: left, dy: top - skyTop)
         refreshing = Task {
             await previous?.value
-            if let pair = await LiveSky.draw(html: html, width: width, height: Self.height, bodyClearance: Self.height - Self.compact + 12, wordmark: wordmark),
+            // A window being resized only needs its last size drawn.
+            guard width == self.width, height == strip else { return }
+            if let pair = await LiveSky.draw(html: html, width: width, height: height, bodyClearance: body, wordmark: wordmark),
                pair != self.pair { show(pair) }
         }
     }
@@ -119,7 +156,7 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
             }
         }
         guard let texture = upload(frame), veils.allSatisfy({ $0.count == 4 }) else { return }
-        let pixel = Self.height / CGFloat(frame.height - LiveSky.fade)
+        let pixel = strip / CGFloat(frame.height - LiveSky.fade)
         live = (texture, pair.bare.flatMap { $0.width == frame.width && $0.height == frame.height ? upload($0) : nil }, veils,
                 CGRect(x: 0, y: -pixel * CGFloat(LiveSky.fade), width: width, height: pixel * CGFloat(frame.height)), pixel)
         sky = nil
@@ -142,8 +179,18 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
     // MARK: Motion
 
     func update() {
-        if navigation.transitionCoordinator != nil || measure() != state { canvas.requestRender() }
+        if isMoving || measure() != state { canvas.requestRender() }
     }
+
+    #if os(macOS)
+    private let isMoving = false
+
+    private func measure() -> State {
+        isLeaving = false
+        return navigation.topViewController.map(settled) ?? state
+    }
+    #else
+    private var isMoving: Bool { navigation.transitionCoordinator != nil }
 
     private func measure() -> State {
         guard let coordinator = navigation.transitionCoordinator else {
@@ -157,8 +204,8 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
         }
         guard let transition, let root = navigation.view.layer.presentation(),
               let layer = transition.upper.viewIfLoaded?.layer.presentation() else { return state }
-        let edge = layer.convert(CGPoint.zero, to: root).x, shown = 1 - min(1, max(0, edge / width))
-        let upper = settled(transition.upper, depth: 1), under = settled(transition.under, depth: depth(transition.under))
+        let edge = layer.convert(CGPoint.zero, to: root).x, shown = 1 - min(1, max(0, edge / navigation.view.bounds.width))
+        let upper = settled(transition.upper, depth: 1), under = settled(transition.under, depth: depth(transition.under)), width = navigation.view.bounds.width
         if transition.upper is ChatViewController || transition.under is ChatViewController {
             let isUpper = transition.upper is ChatViewController, page = isUpper ? transition.under : transition.upper, state = isUpper ? under : upper
             let pushed = page.viewIfLoaded?.layer.presentation()?.convert(CGPoint.zero, to: root).x ?? 0
@@ -167,6 +214,8 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
         return State(collapse: under.collapse + (upper.collapse - under.collapse) * shown, depth: under.depth + (upper.depth - under.depth) * shown,
                      leaving: isLeaving ? shown : 0)
     }
+
+    #endif
 
     private func settled(_ page: UIViewController) -> State { settled(page, depth: depth(page)) }
 
@@ -183,31 +232,33 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
     private func place() {
         canvas.center = CGPoint(x: canvas.bounds.width / 2 + state.pushed, y: canvas.bounds.height / 2 - Self.shrink * state.collapse)
         canvas.isHidden = state.covered.map { $0 <= 0 } ?? false
-        guard let covered = state.covered, covered < width else { return canvas.layer.mask = nil }
+        #if os(iOS)
+        guard let covered = state.covered, covered < navigation.view.bounds.width else { return canvas.layer.mask = nil }
         let mask = canvas.layer.mask ?? CALayer()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         mask.backgroundColor = CGColor(gray: 0, alpha: 1)
-        mask.frame = CGRect(x: 0, y: 0, width: max(0, covered - state.pushed), height: canvas.bounds.height)
+        mask.frame = CGRect(x: 0, y: 0, width: max(0, margin + covered - state.pushed), height: canvas.bounds.height)
         canvas.layer.mask = mask
         CATransaction.commit()
+        #endif
     }
 
     func step(dt: Float, viewportPt: CGSize, safeArea: UIEdgeInsets, now: CFTimeInterval) -> Bool {
         let new = measure(), changed = new != state
         state = new
         if changed { place() }
-        return changed || navigation.transitionCoordinator != nil
+        return changed || isMoving
     }
 
     // MARK: Drawing
 
     func buildScene(ctx: RenderContext, viewportPt: CGSize, safeArea: UIEdgeInsets, scale: Float, isLightMode: Bool, activeTouchPt: CGPoint?, pressedID: String?) {
         var pen = Pen(ctx: ctx, theme: .dark, pressed: pressedID)
-        let collapse = state.collapse, top = inset + Self.shrink * collapse, shift = 36 * state.depth
+        let collapse = state.collapse, top = top + Self.shrink * collapse, left = left, shift = left + 36 * state.depth
         ctx.clearColor = skyColor
         if let live {
-            let rect = live.rect.offsetBy(dx: 0, dy: inset), cut = Int(((Self.height - Self.compact) * collapse / live.pixel).rounded())
+            let rect = live.rect.offsetBy(dx: 0, dy: skyTop), cut = Int(((strip - Self.compact) * collapse / live.pixel).rounded())
             ctx.addIconSprite(rect, texture: live.sky, nearestSampling: true, layer: .baseChrome)
             if let bare = live.bare, collapse > 0 { ctx.addIconSprite(rect, texture: bare, opacity: Float(collapse), nearestSampling: true, layer: .baseChrome) }
             if cut > 0 {
@@ -218,7 +269,7 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
                 ctx.addIconSprite(veil, texture: live.veils[rows - Self.shortFade][start & 3], nearestSampling: true, layer: .cards)
             }
         } else if let sky {
-            ctx.addIconSprite(sky.rect.offsetBy(dx: 0, dy: inset), texture: sky.texture, nearestSampling: true, layer: .baseChrome)
+            ctx.addIconSprite(sky.rect.offsetBy(dx: 0, dy: skyTop), texture: sky.texture, nearestSampling: true, layer: .baseChrome)
         }
         if let computer {
             let size = 1 - 0.2 * collapse, middle = CGPoint(x: 32.5 + shift, y: top + 37 - 20 * collapse)
@@ -232,18 +283,18 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
                               nearestSampling: true, layer: .cardOverlays)
         }
         pen.alpha = Float(state.depth)
-        let back = CGRect(x: 0, y: top, width: 48, height: viewportPt.height - top)
+        let back = CGRect(x: left, y: top, width: 48, height: viewportPt.height - top)
         let press = pressedID == "back" ? 1 : state.leaving
         if press > 0 { ctx.addRect(back, fill: Theme.nightText, opacity: 0.25 * Float(press), layer: .cardOverlays) }
-        if !showsHistory { pen.icon(.back, 20, at: CGPoint(x: 23, y: top + 37 - 20 * collapse), Theme.nightText) }
+        if !showsHistory { pen.icon(.back, 20, at: CGPoint(x: left + 23, y: top + 37 - 20 * collapse), Theme.nightText) }
         if state.depth == 1 { pen.hit("back", back, label: "Back", highlights: false) }
         pen.alpha = 1
         if state.depth == 1 {
-            pen.hit("home", CGRect(x: 48, y: top, width: 228 + shift, height: viewportPt.height - top), label: "Macchina Zero, Home", highlights: false)
+            pen.hit("home", CGRect(x: left + 48, y: top, width: 192 + shift - left + 36, height: viewportPt.height - top), label: "Macchina Zero, Home", highlights: false)
         } else {
-            pen.hit("title", CGRect(x: 56, y: top, width: 220, height: viewportPt.height - top), role: .heading, label: "Macchina Zero", isInteractive: false)
+            pen.hit("title", CGRect(x: left + 56, y: top, width: 220, height: viewportPt.height - top), role: .heading, label: "Macchina Zero", isInteractive: false)
         }
-        if let mining = Session.shared.mining { draw(mining, pen, right: viewportPt.width - 10, middle: top + 33 - 13 * collapse) }
+        if let mining = Session.shared.mining { draw(mining, pen, right: viewportPt.width - max(margin, clear.right) - 10, middle: top + 33 - 13 * collapse) }
     }
 
     private func draw(_ mining: Session.Mining, _ pen: Pen, right: CGFloat, middle: CGFloat) {
@@ -272,7 +323,7 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
     private var history: [UIViewController] { navigation.viewControllers.dropLast().reversed() }
 
     private func pop(to page: UIViewController) -> Bool {
-        guard navigation.transitionCoordinator == nil, history.contains(page) else { return false }
+        guard !isMoving, history.contains(page) else { return false }
         navigation.popToViewController(page, animated: true)
         isLeaving = true
         state.leaving = 1
@@ -280,6 +331,7 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
         return true
     }
 
+    #if os(iOS)
     func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
         guard canvas.lastScene?.hitTest(pointPt: location)?.id == "back", navigation.transitionCoordinator == nil else { return nil }
         return UIContextMenuConfiguration(actionProvider: { [weak self] _ in
@@ -311,7 +363,12 @@ final class Masthead: NSObject, ZeroKitIOSPageController, UIContextMenuInteracti
         let parameters = UIPreviewParameters()
         parameters.backgroundColor = .clear
         parameters.shadowPath = UIBezierPath()
-        let middle = CGPoint(x: 23, y: inset + 37 + (Self.shrink - 20) * state.collapse)
+        let middle = CGPoint(x: left + 23, y: top + 37 + (Self.shrink - 20) * state.collapse)
         return UITargetedPreview(view: arrow, parameters: parameters, target: UIPreviewTarget(container: canvas, center: middle))
     }
+    #endif
 }
+
+#if os(iOS)
+extension Masthead: UIContextMenuInteractionDelegate {}
+#endif

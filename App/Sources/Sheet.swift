@@ -1,6 +1,7 @@
+#if os(iOS)
 import UIKit
-import ZeroKitCore
 import ZeroKitIOS
+import ZeroKitCore
 
 /// A form in a sheet, under a night bar with the system's close button, what is being written and the member's streetcred.
 final class Sheet: UINavigationController, ZeroKitIOSPageController {
@@ -96,3 +97,4 @@ final class Sheet: UINavigationController, ZeroKitIOSPageController {
 
     func handleTap(id: String, pointPt: CGPoint) {}
 }
+#endif

@@ -1,4 +1,8 @@
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import ZeroKitCore
 
 /// The wait before another post, which locks only the buttons that publish. Nothing is sent again on its own.

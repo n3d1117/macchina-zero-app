@@ -1,5 +1,9 @@
 import MZCore
+#if os(macOS)
+import AppKit
+#else
 import UIKit
+#endif
 import ZeroKitCore
 
 enum Appearance: String, CaseIterable {
@@ -11,10 +15,15 @@ enum Appearance: String, CaseIterable {
         get { UserDefaults.standard.string(forKey: key).flatMap(Appearance.init) ?? .system }
         set {
             UserDefaults.standard.set(newValue == .system ? nil : newValue.rawValue, forKey: key)
+            #if os(iOS)
             for case let scene as UIWindowScene in UIApplication.shared.connectedScenes { scene.windows.forEach(apply) }
+            #else
+            apply()
+            #endif
         }
     }
 
+    #if os(iOS)
     static func apply(_ window: UIWindow) {
         window.overrideUserInterfaceStyle = switch current {
         case .system: .unspecified
@@ -22,6 +31,15 @@ enum Appearance: String, CaseIterable {
         case .dark: .dark
         }
     }
+    #else
+    static func apply() {
+        NSApp.appearance = switch current {
+        case .system: nil
+        case .light: NSAppearance(named: .aqua)
+        case .dark: NSAppearance(named: .darkAqua)
+        }
+    }
+    #endif
 
     var title: String { rawValue.capitalized }
     var icon: Icon {
@@ -44,6 +62,8 @@ enum Dropdown {
             list = nil
         }
     }
+    /// The middle of the theme button, which its menu hangs from.
+    static var theme: CGFloat = 0
     /// How far the subscription list has scrolled.
     static var offset: CGFloat = 0
     /// The subscription list on screen, and the height of all its rows.
@@ -84,6 +104,7 @@ enum Dropdown {
     static let chevron = Color(0x92ecc4)
 }
 
+#if os(iOS)
 /// Scrolls a long subscription list. Like `CodeScroll`, it never takes touches: its pan recognizer lives on the page's scroll view.
 final class MenuScroll: UIScrollView, UIScrollViewDelegate {
     weak var canvas: UIView?
@@ -121,21 +142,22 @@ final class MenuScroll: UIScrollView, UIScrollViewDelegate {
         moved()
     }
 }
-
+#endif
 extension Pen {
     struct TabRow {
         let size, gap: CGFloat
         let x: [CGFloat], width: [CGFloat]
+        var end: CGFloat { (x.last ?? 0) + (width.last ?? 0) }
     }
 
     static let tabTitles = ["Top", "New", "Comments", "Communities"]
 
     /// The site's tab row: Communities gains a chevron when it opens a menu, and the theme picker sits at the far end.
     static func tabRow(width: CGFloat, zoom: Zoom, atlas: GlyphAtlas, menu: Bool) -> TabRow {
-        let extra: CGFloat = (menu ? 18 : 0) + 44
-        let size = min(zoom.icon(13), (width - 48 - extra) / 16), advance = atlas.measureWidth(text: "0", role: .monoMedium, sizePt: size)
-        let gap = min(26, (width - 26 - extra - 25 * advance) / 3)
-        var x: CGFloat = 13, xs: [CGFloat] = [], widths: [CGFloat] = []
+        let extra: CGFloat = (menu ? 18 : 0) + 44, isWide = zoom.isWide
+        let size = isWide ? min(zoom.icon(width > 850 ? 14 : 13), (width - 430) / 18) : min(zoom.icon(13), (width - 48 - extra) / 16), advance = atlas.measureWidth(text: "0", role: .monoMedium, sizePt: size)
+        let gap = isWide ? width > 850 ? 26 : 17 : min(26, (width - 26 - extra - 25 * advance) / 3)
+        var x: CGFloat = isWide ? 25 : 13, xs: [CGFloat] = [], widths: [CGFloat] = []
         for (i, title) in tabTitles.enumerated() {
             let w = CGFloat(title.utf8.count) * advance + (menu && i == 3 ? 8 + 10 * size / 13 : 0)
             xs.append(x)
@@ -156,7 +178,7 @@ extension Pen {
         guard let open = Dropdown.open else { return }
         let followed = Dropdown.followed
         if open == .communities, followed.isEmpty { return }
-        let below = tabs + 39, row = zoom.icon(44)
+        let below = tabs + (zoom.isWide ? 43 : 39), row = zoom.icon(44)
         hit("dropdown.outside", CGRect(x: 0, y: 0, width: width, height: height), z: -1, highlights: false)
 
         func frame(_ rect: CGRect) {
@@ -167,7 +189,7 @@ extension Pen {
         }
 
         if open == .theme {
-            let w: CGFloat = 155, rect = CGRect(x: width - 10 - w, y: below, width: w, height: 3 * row + 2)
+            let w: CGFloat = 155, rect = CGRect(x: min(width - 10, Dropdown.theme + 20) - w, y: below, width: w, height: 3 * row + 2)
             frame(rect)
             for (n, mode) in Appearance.allCases.enumerated() {
                 let line = CGRect(x: rect.minX + 1, y: rect.minY + 1 + CGFloat(n) * row, width: w - 2, height: row), isCurrent = mode == Appearance.current
