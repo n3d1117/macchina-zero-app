@@ -14,17 +14,16 @@ Compared to the website, the app adds:
 
 - Smooth endless scrolling instead of pages
 - Tap anywhere on a comment to collapse it
-- Long-press a post, comment or link to copy, share or open it
+- Long-press a post, comment, chat message or link for quick actions like copy, share or open
 - Swipe back from anywhere on the screen
 - Search opens in place, over whatever you're reading, with the site's `site:` and `author:` filters
-- Home chat, with replies, reactions, silencing, ban votes and everything else the site's room does
 - Swipe left or right to switch tabs, in the home feeds, communities and profiles
 - Tap the logo to jump back to the home page
 - Links to posts, comments, profiles and communities open right in the app
 - Dynamic Type and VoiceOver support
 - Automatic light/dark theme
 
-You can also log in with your Macchina Zero account to vote, react, comment, submit stories, save posts, read your replies and edit your profile, pixel-art avatar editor included, and mint streetcred while you read, with the same rules as the website.
+You can also log in with your Macchina Zero account to vote, react, comment, submit stories, save posts, read your replies and edit your profile, pixel-art avatar editor included, join the Home chat, and mint streetcred while you read, with the same rules as the website.
 
 ## How it works
 
