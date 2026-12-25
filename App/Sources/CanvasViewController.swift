@@ -309,10 +309,9 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, ZeroKitIOSPa
         Session.shared.touch()
         canvas.requestRender()
         (navigationController as? Navigation)?.masthead.update()
-        #if os(iOS)
         if refreshes { refresher.pulled(-scrollView.contentOffset.y, dragging: scrollView.isTracking) }
-        #else
-        hoverAgain()
+        #if os(macOS)
+        canvas.afterDraw = { [weak self] in self?.hoverAgain() }
         #endif
         acknowledge()
     }
@@ -350,8 +349,8 @@ class CanvasViewController: UIViewController, UIScrollViewDelegate, ZeroKitIOSPa
         }
     }
 
-    func reload() -> Bool {
-        guard refreshes, refresher.release(force: true) else { return false }
+    func reload(force: Bool = true) -> Bool {
+        guard refreshes, refresher.release(force: force) else { return false }
         startRefresh()
         scrollView.setContentOffset(CGPoint(x: 0, y: -refresher.rest), animated: true)
         return true

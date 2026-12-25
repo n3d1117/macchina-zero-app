@@ -25,7 +25,10 @@ final class PageContent: UIScrollView.Content {
     override func mouseUp(with event: NSEvent) { page?.released(event) }
     override func mouseMoved(with event: NSEvent) { page?.hover(event.locationInWindow) }
     override func cursorUpdate(with event: NSEvent) { page?.hover(event.locationInWindow) }
-    override func mouseExited(with event: NSEvent) { page?.canvas.pressedID = nil }
+    override func mouseExited(with event: NSEvent) {
+        page?.canvas.pressedID = nil
+        NSCursor.arrow.set()
+    }
     override func menu(for event: NSEvent) -> NSMenu? { page?.menu(event) }
     override func quickLook(with event: NSEvent) { page?.define(event) }
     override func otherMouseUp(with event: NSEvent) {
@@ -68,6 +71,7 @@ extension CanvasViewController {
             guard let self, !textHost.hasSelection || !hasPress else { return false }
             return navigationController?.swipeBack(event) ?? false
         }
+        if refreshes { scrollView.release = { [weak self] in self?.reload(force: false) ?? false } }
         NotificationCenter.default.addObserver(self, selector: #selector(resizeText), name: TextSize.changed, object: nil)
     }
 
@@ -159,19 +163,33 @@ extension CanvasViewController {
 
     func hover(_ window: CGPoint) {
         guard press == nil else { return }
-        let at = point(window), hit = view.bounds.contains(at) ? hit(at) : nil
+        guard isExposed(window) else { return canvas.pressedID = nil }
+        let hit = hit(point(window))
         canvas.pressedID = hit?.id
-        let isText = hit == nil && canvas.lastScene?.hitRegions.contains { region in
-            region.rectPt.contains(at) && page?.selectable(region.id)?.contains(scrollView.space.convert(window, from: nil)) == true
-        } == true
-        (isText ? NSCursor.iBeam : hit?.role == .link ? .pointingHand : .arrow).set()
+        aim(window, hit)
+    }
+
+    private func isExposed(_ window: CGPoint) -> Bool {
+        guard let root = view.window?.contentView else { return false }
+        let top = root.hitTest(root.superview?.convert(window, from: nil) ?? window)
+        if let top, top === scrollView.content || top.isDescendant(of: scrollView.code) || top.isDescendant(of: scrollView.menuList) { return true }
+        if top == nil || top is ModalView || top is NSScroller { NSCursor.arrow.set() }
+        return false
+    }
+
+    private func aim(_ window: CGPoint, _ hit: HitRegion?) {
+        if hit?.isClickable == true { return NSCursor.pointingHand.set() }
+        let at = point(window), place = scrollView.space.convert(window, from: nil)
+        let isText = (hit.map { [$0] } ?? canvas.lastScene?.hitRegions ?? []).contains { $0.rectPt.contains(at) && page?.selectable($0.id)?.contains(place) == true }
+        (isText ? NSCursor.iBeam : .arrow).set()
     }
 
     /// The pointer rests while the page moves below it.
     func hoverAgain() {
-        guard let window = view.window, window.isKeyWindow, press == nil, canvas.pressedID != nil else { return }
-        let at = window.mouseLocationOutsideOfEventStream
-        if hit(point(at))?.id != canvas.pressedID { canvas.pressedID = nil }
+        guard let window = view.window, window.isKeyWindow, press == nil, case let at = window.mouseLocationOutsideOfEventStream, view.bounds.contains(point(at)), isExposed(at) else { return }
+        let hit = hit(point(at))
+        if canvas.pressedID != nil, hit?.id != canvas.pressedID { canvas.pressedID = nil }
+        aim(at, hit)
     }
 
     // MARK: Menus

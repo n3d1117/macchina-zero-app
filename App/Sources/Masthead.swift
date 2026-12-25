@@ -287,10 +287,10 @@ final class Masthead: NSObject, ZeroKitIOSPageController {
         let press = pressedID == "back" ? 1 : state.leaving
         if press > 0 { ctx.addRect(back, fill: Theme.nightText, opacity: 0.25 * Float(press), layer: .cardOverlays) }
         if !showsHistory { pen.icon(.back, 20, at: CGPoint(x: left + 23, y: top + 37 - 20 * collapse), Theme.nightText) }
-        if state.depth == 1 { pen.hit("back", back, label: "Back", highlights: false) }
+        if state.depth == 1 { pen.hit("back", back, role: .link, label: "Back", highlights: false) }
         pen.alpha = 1
         if state.depth == 1 {
-            pen.hit("home", CGRect(x: left + 48, y: top, width: 192 + shift - left + 36, height: viewportPt.height - top), label: "Macchina Zero, Home", highlights: false)
+            pen.hit("home", CGRect(x: left + 48, y: top, width: 192 + shift - left + 36, height: viewportPt.height - top), role: .link, label: "Macchina Zero, Home", highlights: false)
         } else {
             pen.hit("title", CGRect(x: left + 56, y: top, width: 220, height: viewportPt.height - top), role: .heading, label: "Macchina Zero", isInteractive: false)
         }

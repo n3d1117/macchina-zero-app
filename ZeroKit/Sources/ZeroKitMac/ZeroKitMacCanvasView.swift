@@ -77,6 +77,7 @@ public final class ZeroKitMacCanvasView: NSView, CALayerDelegate {
     private var axGeneration: UInt64 = 0
     private var generation: UInt64 = 0
 
+    public var afterDraw: (() -> Void)?
     public var pressedID: String? {
         didSet { if pressedID != oldValue { requestRender() } }
     }
@@ -97,7 +98,7 @@ public final class ZeroKitMacCanvasView: NSView, CALayerDelegate {
         layerContentsRedrawPolicy = .duringViewResize
         metalLayer.delegate = self
         syncAppearance()
-        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect], owner: self))
+        addTrackingArea(NSTrackingArea(rect: .zero, options: [.mouseMoved, .mouseEnteredAndExited, .cursorUpdate, .activeInKeyWindow, .inVisibleRect], owner: self))
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) not supported") }
@@ -196,7 +197,7 @@ public final class ZeroKitMacCanvasView: NSView, CALayerDelegate {
         if metalLayer.drawableSize != size { metalLayer.drawableSize = size }
         guard let drawable = metalLayer.nextDrawable() else { return }
         isDirty = false
-        hasDrawn = true
+        hasDrawn = canShow
         renderContext.beginFrame(viewportPt: bounds.size, scale: Float(scale), isLightMode: isLightMode, time: Float(time - start))
         controller?.buildScene(ctx: renderContext, viewportPt: bounds.size, safeArea: safeAreaInsets, scale: Float(scale), isLightMode: isLightMode, activeTouchPt: nil, pressedID: pressedID)
         var scene = renderContext.finishScene()
@@ -204,6 +205,9 @@ public final class ZeroKitMacCanvasView: NSView, CALayerDelegate {
         lastMetrics = compositor.encode(scene: scene, drawable: drawable, presentsWithTransaction: true)
         scene.releaseGeometryStorage()
         lastScene = scene
+        let done = afterDraw
+        afterDraw = nil
+        done?()
     }
 
     private func rest() {
@@ -239,10 +243,13 @@ public final class ZeroKitMacCanvasView: NSView, CALayerDelegate {
 
     public override func mouseMoved(with event: NSEvent) {
         guard isUserInteractionEnabled else { return }
+        guard let root = window?.contentView, root.hitTest(root.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow) === self else { return pressedID = nil }
         let region = region(event)
         pressedID = region?.id
-        (region?.role == .link ? NSCursor.pointingHand : .arrow).set()
+        (region?.isClickable == true ? NSCursor.pointingHand : .arrow).set()
     }
+
+    public override func cursorUpdate(with event: NSEvent) { mouseMoved(with: event) }
 
     /// What a secondary click on a region offers.
     public var menuItems: (String) -> [NSMenuItem] = { _ in [] }
@@ -254,7 +261,11 @@ public final class ZeroKitMacCanvasView: NSView, CALayerDelegate {
         return menu
     }
 
-    public override func mouseExited(with event: NSEvent) { if isUserInteractionEnabled { pressedID = nil } }
+    public override func mouseExited(with event: NSEvent) {
+        guard isUserInteractionEnabled else { return }
+        pressedID = nil
+        NSCursor.arrow.set()
+    }
 
     // MARK: VoiceOver
 
@@ -344,5 +355,9 @@ private final class CanvasElement: NSAccessibilityElement {
         super.setAccessibilityFocused(isFocused)
         if isFocused { MainActor.assumeIsolated { canvas?.onAccessibilityFocus(rect) } }
     }
+}
+
+extension HitRegion {
+    public var isClickable: Bool { isInteractive && !label.isEmpty && ![.staticText, .heading, .image].contains(role) }
 }
 #endif

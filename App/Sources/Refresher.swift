@@ -44,10 +44,12 @@ final class Refresher {
         tick.prepare()
         thunk.prepare()
     }
+    #endif
 
     func pulled(_ pull: CGFloat, dragging: Bool) {
         guard phase == .idle else { return }
         let now = min(Self.keys.count, Int(max(0, pull) / threshold * CGFloat(Self.keys.count)))
+        #if os(iOS)
         if dragging, now > lit {
             if now == Self.keys.count {
                 thunk.impactOccurred()
@@ -55,10 +57,9 @@ final class Refresher {
                 tick.impactOccurred(intensity: 0.35 + 0.1 * CGFloat(now))
             }
         }
+        #endif
         lit = now
     }
-
-    #endif
 
     /// Starts loading if the pull went far enough, or right away when `force` is set.
     func release(force: Bool = false) -> Bool {

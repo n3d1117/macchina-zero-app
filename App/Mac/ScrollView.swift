@@ -35,6 +35,14 @@ class UIScrollView: PlainView {
 
     weak var delegate: (any UIScrollViewDelegate)?
     private let native = Native()
+    fileprivate var isLoose = false {
+        didSet {
+            guard !isLoose, slack != 0 else { return }
+            slack = 0
+            fill()
+        }
+    }
+    private var slack: CGFloat = 0
     let content: Content
     var space: NSView { content }
 
@@ -71,27 +79,23 @@ class UIScrollView: PlainView {
     var contentSize: CGSize = .zero { didSet { if contentSize != oldValue { fill() } } }
 
     private func fill() {
-        let size = CGSize(width: max(contentSize.width, bounds.width), height: max(contentSize.height, bounds.height - (contentInset.top + contentInset.bottom > 0 ? contentInset.top + contentInset.bottom : 0)))
-        if content.frame.size != size { content.setFrameSize(size) }
+        let top = contentInset.top + slack, frame = CGRect(x: 0, y: -top, width: max(contentSize.width, bounds.width), height: max(contentSize.height + top + contentInset.bottom, bounds.height))
+        guard content.frame != frame else { return }
+        content.frame = frame
+        content.setBoundsOrigin(CGPoint(x: 0, y: -top))
     }
 
-    var contentInset: NSEdgeInsets {
-        get { native.contentInsets }
-        set {
-            guard newValue != native.contentInsets else { return }
-            native.contentInsets = newValue
-            placeScroller()
+    var contentInset = NSEdgeInsets.zero {
+        didSet {
+            guard contentInset != oldValue else { return }
+            let offset = contentOffset
             fill()
+            move(to: offset)
         }
     }
 
-    /// Where the scroll bar runs. AppKit counts its insets on top of the content's.
-    var verticalScrollIndicatorInsets = NSEdgeInsets.zero { didSet { if verticalScrollIndicatorInsets != oldValue { placeScroller() } } }
-
-    private func placeScroller() {
-        let bars = verticalScrollIndicatorInsets, inset = native.contentInsets
-        native.scrollerInsets = NSEdgeInsets(top: bars.top - inset.top, left: 0, bottom: bars.bottom - inset.bottom, right: 0)
-    }
+    /// Where the scroll bar runs.
+    var verticalScrollIndicatorInsets = NSEdgeInsets.zero { didSet { if verticalScrollIndicatorInsets != oldValue { native.scrollerInsets = verticalScrollIndicatorInsets } } }
 
     var showsVerticalScrollIndicator: Bool {
         get { native.hasVerticalScroller }
@@ -108,12 +112,17 @@ class UIScrollView: PlainView {
         get { native.contentView.bounds.origin }
         set {
             stop()
+            isLoose = false
             move(to: newValue)
         }
     }
 
-    private func move(to point: CGPoint) {
+    fileprivate func move(to point: CGPoint) {
         guard point != native.contentView.bounds.origin else { return }
+        if isLoose {
+            slack = max(0, -contentInset.top - point.y)
+            fill()
+        }
         native.contentView.setBoundsOrigin(point)
         native.reflectScrolledClipView(native.contentView)
     }
@@ -127,7 +136,10 @@ class UIScrollView: PlainView {
 
     func setContentOffset(_ point: CGPoint, animated: Bool) {
         stop()
-        guard animated, window != nil, !UIAccessibility.isReduceMotionEnabled, point != contentOffset else { return move(to: point) }
+        guard animated, window != nil, !UIAccessibility.isReduceMotionEnabled, point != contentOffset else {
+            isLoose = false
+            return move(to: point)
+        }
         let link = displayLink(target: self, selector: #selector(step))
         link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 120, preferred: 120)
         glide = (contentOffset, point, CACurrentMediaTime(), link)
@@ -138,7 +150,9 @@ class UIScrollView: PlainView {
         guard let glide else { return }
         let t = min(1, max(0, link.targetTimestamp - glide.start) / 0.35), eased = 1 - pow(1 - t, 3)
         move(to: CGPoint(x: glide.from.x + (glide.to.x - glide.from.x) * eased, y: glide.from.y + (glide.to.y - glide.from.y) * eased))
-        if t == 1 { stop() }
+        guard t == 1 else { return }
+        isLoose = false
+        stop()
     }
 
     @objc private func scrolled() { delegate?.scrollViewDidScroll(self) }
@@ -291,6 +305,9 @@ final class CanvasScrollView: UIScrollView {
     let menuList = MenuScroll()
     /// Whether two fingers moving right from here go back a page, and does it.
     var back: (NSEvent) -> Bool = { _ in false }
+    var release: (() -> Bool)?
+    private var pull: CGFloat = 0
+    private var isLetGo = false
     private var isDecided = false
     private var least: CGFloat?
 
@@ -308,9 +325,39 @@ final class CanvasScrollView: UIScrollView {
         if event.phase == .mayBegin || event.phase == .began { isDecided = false }
         if !isDecided, !event.phase.isDisjoint(with: [.began, .changed]), event.scrollingDeltaX != 0 || event.scrollingDeltaY != 0 {
             isDecided = true
-            if event.scrollingDeltaX > abs(event.scrollingDeltaY), back(event) { return true }
+            if event.scrollingDeltaX > abs(event.scrollingDeltaY), back(event) {
+                if pull > 0 {
+                    pull = 0
+                    setContentOffset(CGPoint(x: 0, y: -contentInset.top), animated: true)
+                }
+                return true
+            }
         }
-        return super.wheel(event)
+        return drag(event) || super.wheel(event)
+    }
+
+    private func drag(_ event: NSEvent) -> Bool {
+        guard let release, isScrollEnabled else { return false }
+        let top = -contentInset.top, height = bounds.height, reach = height / 0.55 * (1 / (1 - min(0.9, max(0, top - contentOffset.y) / height)) - 1)
+        if isLoose, event.phase == [], event.momentumPhase == [] { return true }
+        if event.phase == .mayBegin || event.phase == .began || event.phase == [] && event.momentumPhase == [] {
+            pull = event.phase == [] ? 0 : reach
+            isLoose = pull > 0
+            isLetGo = false
+        }
+        if isLetGo { return true }
+        if event.phase == .changed, pull > 0 || contentOffset.y <= top && event.scrollingDeltaY > 0 {
+            _ = super.wheel(event)
+            pull = max(0, (pull > 0 ? pull : reach) + event.scrollingDeltaY)
+            isLoose = pull > 0
+            move(to: CGPoint(x: 0, y: top - height * (1 - 1 / (pull * 0.55 / height + 1))))
+            return true
+        }
+        guard pull > 0, event.phase == .ended || event.phase == .cancelled else { return false }
+        _ = super.wheel(event)
+        (pull, isLetGo) = (0, true)
+        if event.phase == .cancelled || !release() { setContentOffset(CGPoint(x: 0, y: top), animated: true) }
+        return true
     }
 }
 #endif
