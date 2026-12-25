@@ -59,7 +59,7 @@ public struct MZClient: Sendable {
     private func request(_ path: String) throws -> URLRequest {
         guard path.hasPrefix("/"), !path.hasPrefix("//"), let url = URL(string: path, relativeTo: base) else { throw ClientError.badPath(path) }
         var request = URLRequest(url: url)
-        request.setValue("n3d1117/macchina-zero-app", forHTTPHeaderField: "User-Agent")
+        request.setValue("n3d1117/mz-app", forHTTPHeaderField: "User-Agent")
         return request
     }
 
